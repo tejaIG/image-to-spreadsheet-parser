@@ -60,5 +60,6 @@
     "testMatch": [
       "<rootDir>/tests/**/*.test.ts?(x)"
     ]
-  }
+  },
+  "license": "MIT"
 }

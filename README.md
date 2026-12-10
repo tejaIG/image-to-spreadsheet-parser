@@ -100,3 +100,7 @@ tests/                       unit tests
 - [ ] Subtotal + tax ≠ total shows a non-blocking warning.
 - [ ] Back after editing asks before discarding.
 - [ ] Dark mode and large text remain readable.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
