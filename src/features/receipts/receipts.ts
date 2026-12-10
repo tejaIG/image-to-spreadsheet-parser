@@ -1,7 +1,19 @@
-// PLACEHOLDER until the SQLite milestone lands: same signature as the real saveDraft,
-// which replaces this file at merge. Rejects so the UI never shows false success.
+import { getReceiptRepository } from '@/db/database';
 import type { ReceiptFields } from './types';
 
-export async function saveDraft(_id: string, _fields: ReceiptFields): Promise<void> {
-  throw new Error('Saving is not available in this build yet.');
+/**
+ * Saves a reviewed draft. Reusing the same draft id on retry never creates a duplicate.
+ * Throws ReceiptValidationError for invalid fields; only resolves after the database commit.
+ */
+export async function saveDraft(id: string, fields: ReceiptFields): Promise<void> {
+  const now = new Date().toISOString();
+  const repo = await getReceiptRepository();
+  await repo.create({
+    ...fields,
+    id,
+    merchant: fields.merchant ?? '',
+    total: fields.total ?? '',
+    createdAt: now,
+    updatedAt: now,
+  });
 }

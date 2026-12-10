@@ -24,7 +24,6 @@ function blankToNull(input: string | null | undefined): string | null {
 export function normalizeMerchant(input: string | null | undefined): Outcome {
   if (input == null) return { value: null };
   // Line breaks and control characters become ordinary spaces.
-  // eslint-disable-next-line no-control-regex
   const cleaned = input.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, ' ').trim();
   if (cleaned === '') return { value: null };
   if (Array.from(cleaned).length > MERCHANT_MAX_LENGTH) {

@@ -1,7 +1,28 @@
-// PLACEHOLDER until the SQLite milestone lands: same signature as the real hook,
-// which replaces this file at merge.
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { getReceiptRepository } from '@/db/database';
 import type { SavedReceipt } from './types';
 
-export function useReceipts(_limit?: number) {
-  return { receipts: [] as SavedReceipt[], loading: false, error: false, refresh: async () => {} };
+type State = { receipts: SavedReceipt[]; loading: boolean; error: boolean };
+
+/** Saved receipts, newest saved first; reloads whenever the screen gains focus. */
+export function useReceipts(limit?: number) {
+  const [state, setState] = useState<State>({ receipts: [], loading: true, error: false });
+
+  const refresh = useCallback(async () => {
+    try {
+      const all = await (await getReceiptRepository()).list();
+      setState({ receipts: limit ? all.slice(0, limit) : all, loading: false, error: false });
+    } catch {
+      setState((s) => ({ ...s, loading: false, error: true }));
+    }
+  }, [limit]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refresh();
+    }, [refresh]),
+  );
+
+  return { ...state, refresh };
 }
