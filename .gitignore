@@ -41,3 +41,8 @@ example
 # generated native folders
 /ios
 /android
+
+# local env (only .env.example is committed)
+.env
+# never commit real receipt images
+tests/fixtures/private/

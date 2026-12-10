@@ -1,56 +1,102 @@
-# Welcome to your Expo app 👋
+# ReceiptSheet
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Snap. Review. Export. A small Expo app that turns a photo of one receipt into six editable fields
+(merchant, date, subtotal, tax, total, currency), saved locally and exported as CSV.
 
-## Get started
+The product spec (single source of truth) lives in the project files as `README.md`; this file covers
+running the code.
 
-1. Install dependencies
+## Stack
 
-   ```bash
-   npm install
-   ```
+Expo SDK 58 · Expo Router · TypeScript · expo-image-picker / -image-manipulator / -file-system /
+-sqlite / -sharing / -crypto · Jest (`jest-expo` preset).
 
-2. Start the app
-
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
+## Setup
 
 ```bash
-npm run reset-project
+npm install
+cp .env.example .env          # EXPO_PUBLIC_PARSER_MODE=mock by default
+npx expo start                # scan the QR code with Expo Go (SDK 58) or a dev build
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+All native modules used are included in Expo Go, so no development build is needed for milestone 1.
 
-### Other setup steps
+## Checks
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+```bash
+npm run typecheck   # tsc --noEmit
+npm run lint        # expo lint
+npm test            # jest
+npm run check       # all three
+```
 
-## Learn more
+## Environment
 
-To learn more about developing your project with Expo, look at the following resources:
+| Variable | Meaning |
+|---|---|
+| `EXPO_PUBLIC_PARSER_MODE` | `mock` (default, sends nothing anywhere) or `live` |
+| `EXPO_PUBLIC_PARSE_RECEIPT_URL` | `parse-receipt` function URL, required in `live` mode |
+| `EXPO_PUBLIC_SUPABASE_URL` | Reserved for the live milestone, unused so far |
+| `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Optional; sent as `apikey`/`Bearer` in live mode |
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+`EXPO_PUBLIC_*` values are public. Never put an AI provider key in the app.
+If the mode is unset, development builds use mock and production builds fail with a clear
+configuration error (no silent fallback to mock).
 
-## Join the community
+## Layout
 
-Join our community of developers creating universal apps.
+```
+src/app/                     routes (Expo Router)
+  _layout.tsx                stack + startup temp-file sweep
+  (tabs)/index.tsx           Home / capture + recent receipts
+  (tabs)/receipts.tsx        History (milestone 3)
+  review.tsx                 new-receipt draft: processing, errors, editable form
+  receipt/[id].tsx           edit saved receipt (milestone 3)
+  privacy.tsx                privacy info / delete all (milestone 3-4)
+src/features/receipts/
+  image.ts, imageSize.ts     pick, orient/resize/JPEG, temp-file cleanup
+  parser.ts                  mock + live client adapter, error mapping
+  draft.ts                   form mapping + stale-response guard
+  validation.ts, format.ts   field normalization/validation, display helpers
+  privacy.ts                 first-upload notice
+src/components/              Button, FieldInput, ReceiptRow
+src/theme.ts                 semantic colour tokens (light/dark), spacing
+tests/                       unit tests
+```
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+## Milestone 1 decisions (spec left these open)
+
+- **Routes under `src/app/`**: that's where the SDK 58 template puts them; the spec's layout is a suggestion.
+- **Mock receipt** is a fixed synthetic sample ("Sample Coffee Co.", 10.00 + 0.80 = 10.80) with currency
+  left null so the "Not found" state is visible. It ignores the photo and waits 900 ms so the
+  processing/cancel UI can be exercised.
+- **Privacy notice** is shown only in `live` mode, since mock mode never uploads the photo.
+- **Image prep**: longest edge capped at 2048 px (never upscaled), JPEG quality 0.85, one re-encode at 0.7
+  if the result exceeds 5 MiB, otherwise "image too large". Picker runs at quality 1 so we compress once.
+- **Temp images** live in `cache/receipt-drafts/<draftId>.jpg`; deleted on save, discard or leaving
+  review; files older than 24 h are swept at startup.
+- **Cancel / failure** shows one screen with Try again, Enter details manually and Choose another photo.
+  No automatic retries.
+- **Money keyboard**: `numbers-and-punctuation` on iOS (so a minus sign is available for refunds), `numeric` on Android.
+- **Currency** is a validated 3-letter input (no picker), per spec P0.
+- **Bundle id / package** are placeholders `com.example.receiptsheet`, to be replaced before any store build.
+
+## Known limitations
+
+- Not yet run on a physical device or simulator. Typecheck, lint, unit tests and an iOS + Android
+  bundle export (`expo export`) pass in CI-like conditions only.
+- Saving, history, edit/delete, CSV export and the "Delete all" action arrive with the history milestone;
+  until then `saveDraft` rejects and the review screen shows "Couldn't save receipt".
+- The live client adapter exists, but the `parse-receipt` function is not built yet.
+
+## Manual QA (milestone 1)
+
+- [ ] Fresh install opens on the Scan tab.
+- [ ] Scan receipt asks for camera permission only when tapped; denying shows an explanation and Open Settings.
+- [ ] Choose photo opens the system picker; cancelling returns to Home silently.
+- [ ] Portrait, landscape, HEIC and large photos show upright in the review preview.
+- [ ] Processing shows "Reading your receipt…"; Cancel offers retry, manual entry or another photo.
+- [ ] All six fields are editable; currency shows "Not found"; required errors show text, not only colour.
+- [ ] Subtotal + tax ≠ total shows a non-blocking warning.
+- [ ] Back after editing asks before discarding.
+- [ ] Dark mode and large text remain readable.
