@@ -8,6 +8,16 @@ import {
   type ParserConfig,
 } from '@/features/receipts/parser';
 
+// Jest uses a browser-compatible FormData, so represent Expo's native file as a Blob.
+jest.mock('expo-file-system', () => ({
+  ...jest.requireActual('expo-file-system'),
+  File: class extends Blob {
+    constructor() {
+      super([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' });
+    }
+  },
+}));
+
 const image = { uri: 'file:///cache/receipt-drafts/x.jpg', width: 1000, height: 2000, bytes: 1234 };
 const live: ParserConfig = { mode: 'live', url: 'https://example.test/functions/v1/parse-receipt', publishableKey: null };
 
@@ -116,6 +126,10 @@ describe('parseReceipt (live client)', () => {
     expect(url).toBe(live.url);
     expect(init.method).toBe('POST');
     expect(init.body).toBeInstanceOf(FormData);
+    const attachment = init.body.get('image');
+    expect(attachment).toBeInstanceOf(Blob);
+    expect(attachment.type).toBe('image/jpeg');
+    expect(attachment.name).toBe('receipt.jpg');
     expect(init.headers['Content-Type']).toBeUndefined(); // boundary set by fetch
     expect(init.headers.apikey).toBe('pk');
   });
@@ -162,5 +176,59 @@ describe('parseReceipt (live client)', () => {
     const promise = parseReceipt(image, { signal: abort.signal, config: live, fetchImpl: hangingFetch as typeof fetch });
     abort.abort();
     expect(await codeOf(promise)).toBe('CANCELED');
+  });
+
+  it('uses anonymous JWT Bearer token when supabaseUrl and publishableKey are configured', async () => {
+    const liveWithAuth: ParserConfig = {
+      ...live,
+      supabaseUrl: 'https://example.test',
+      publishableKey: 'pk-anon',
+    };
+    const getAccessToken = jest.fn().mockResolvedValue('anon-jwt-token');
+    const fetchImpl = jest.fn().mockResolvedValue(jsonResponse(200, { requestId: 'r-auth', receipt: MOCK_RECEIPT }));
+
+    const result = await parseReceipt(image, {
+      signal: signal(),
+      config: liveWithAuth,
+      fetchImpl,
+      getAccessToken,
+    });
+
+    expect(result.requestId).toBe('r-auth');
+    expect(getAccessToken).toHaveBeenCalledTimes(1);
+    const [, init] = fetchImpl.mock.calls[0];
+    expect(init.headers.apikey).toBe('pk-anon');
+    expect(init.headers.Authorization).toBe('Bearer anon-jwt-token');
+  });
+
+  it('refreshes anonymous session once on 401 before failing', async () => {
+    const liveWithAuth: ParserConfig = {
+      ...live,
+      supabaseUrl: 'https://example.test',
+      publishableKey: 'pk-anon',
+    };
+    const clearSession = jest.fn();
+    const getAccessToken = jest
+      .fn()
+      .mockResolvedValueOnce('stale-jwt')
+      .mockResolvedValueOnce('fresh-jwt');
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(401, { requestId: 'x1', error: { code: 'UNAUTHORIZED' } }))
+      .mockResolvedValueOnce(jsonResponse(200, { requestId: 'x2', receipt: MOCK_RECEIPT }));
+
+    const result = await parseReceipt(image, {
+      signal: signal(),
+      config: liveWithAuth,
+      fetchImpl,
+      getAccessToken,
+      clearSession,
+    });
+
+    expect(result.requestId).toBe('x2');
+    expect(clearSession).toHaveBeenCalledTimes(1);
+    expect(getAccessToken).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl.mock.calls[1][1].headers.Authorization).toBe('Bearer fresh-jwt');
   });
 });

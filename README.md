@@ -35,13 +35,36 @@ npm run check       # all three
 | Variable | Meaning |
 |---|---|
 | `EXPO_PUBLIC_PARSER_MODE` | `mock` (default, sends nothing anywhere) or `live` |
-| `EXPO_PUBLIC_PARSE_RECEIPT_URL` | `parse-receipt` function URL, required in `live` mode |
-| `EXPO_PUBLIC_SUPABASE_URL` | Reserved for the live milestone, unused so far |
-| `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Optional; sent as `apikey`/`Bearer` in live mode |
+| `EXPO_PUBLIC_PARSE_RECEIPT_URL` | `parse-receipt` Edge Function URL, required in `live` mode |
+| `EXPO_PUBLIC_SUPABASE_URL` | Supabase project URL used for zero-PII Anonymous Auth |
+| `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase anon/publishable key sent with anonymous auth and scan requests |
 
 `EXPO_PUBLIC_*` values are public. Never put an AI provider key in the app.
 If the mode is unset, development builds use mock and production builds fail with a clear
 configuration error (no silent fallback to mock).
+
+## API Integration & Anonymous Auth (Milestone 2)
+
+The `supabase/functions/parse-receipt/` Edge Function implements a zero-storage, privacy-first
+receipt parser with **two modular AI providers** behind a single interface (`providers/types.ts`):
+
+- **Gemini API module** (`providers/gemini.ts`) — default (`AI_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash-lite`).
+- **OpenAI API module** (`providers/openai.ts`) — migration target (`AI_PROVIDER=openai`, `OPENAI_MODEL=gpt-4.1-mini`, sends `store: false` so OpenAI does not retain payloads).
+- **Anonymous Auth** (`src/features/auth/anonymousAuth.ts` + `supabase/functions/parse-receipt/auth.ts`) — uses Supabase Anonymous Sign-Ins (no email, phone, or profile). The Edge Function verifies the anonymous JWT, rate-limits in memory using a salted SHA-256 subject hash, processes image bytes strictly in memory, and never stores user data or receipt images.
+
+### Deploying & Switching Providers
+
+```bash
+# 1. Enable Anonymous Sign-Ins in Supabase Dashboard -> Authentication -> Providers
+# 2. Set server-side secrets (see supabase/functions/parse-receipt/.env.example)
+supabase secrets set AI_PROVIDER=gemini GEMINI_API_KEY=... OPENAI_API_KEY=...
+
+# 3. Deploy the Edge Function (--no-verify-jwt lets auth.ts verify & return structured 401s)
+supabase functions deploy parse-receipt --no-verify-jwt
+
+# 4. Migrate to OpenAI later with a single secret flip (no app update needed)
+supabase secrets set AI_PROVIDER=openai
+```
 
 ## Layout
 

@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView as NativeSafeAreaView } from 'react-native-screens/experimental';
 
 import { Button } from '@/components/Button';
 import { ReceiptRow } from '@/components/ReceiptRow';
@@ -62,37 +63,39 @@ export default function ReceiptsScreen() {
   }
 
   return (
-    <SafeAreaView style={[styles.flex, { backgroundColor: c.background }]} edges={['top', 'left', 'right']}>
-      {body ? (
-        <View style={styles.content}>
-          {header}
-          {body}
-        </View>
-      ) : (
-        <>
-          <FlatList
-            data={receipts}
-            keyExtractor={(r) => r.id}
-            ListHeaderComponent={header}
-            contentContainerStyle={styles.list}
-            renderItem={({ item }) => (
-              <ReceiptRow
-                receipt={item}
-                onPress={() => router.push({ pathname: '/receipt/[id]', params: { id: item.id } })}
-              />
-            )}
-          />
-          <View style={[styles.footer, { borderColor: c.border, backgroundColor: c.background }]}>
-            <Button
-              title="Export CSV"
-              onPress={() => void exportCsv()}
-              loading={exporting}
-              accessibilityHint="Shares all saved receipts as a spreadsheet file"
-            />
+    <NativeSafeAreaView style={[styles.flex, { backgroundColor: c.background }]} edges={{ bottom: true }}>
+      <SafeAreaView style={styles.flex} edges={['top', 'left', 'right']}>
+        {body ? (
+          <View style={styles.content}>
+            {header}
+            {body}
           </View>
-        </>
-      )}
-    </SafeAreaView>
+        ) : (
+          <>
+            <FlatList
+              data={receipts}
+              keyExtractor={(r) => r.id}
+              ListHeaderComponent={header}
+              contentContainerStyle={styles.list}
+              renderItem={({ item }) => (
+                <ReceiptRow
+                  receipt={item}
+                  onPress={() => router.push({ pathname: '/receipt/[id]', params: { id: item.id } })}
+                />
+              )}
+            />
+            <View style={[styles.footer, { borderColor: c.border, backgroundColor: c.background }]}>
+              <Button
+                title="Export CSV"
+                onPress={() => void exportCsv()}
+                loading={exporting}
+                accessibilityHint="Shares all saved receipts as a spreadsheet file"
+              />
+            </View>
+          </>
+        )}
+      </SafeAreaView>
+    </NativeSafeAreaView>
   );
 }
 

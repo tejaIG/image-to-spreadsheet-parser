@@ -113,7 +113,7 @@ export async function prepareImage(picked: PickedImage, draftId: string): Promis
   }
   const destination = new File(draftsDirectory(), `${draftId}.jpg`);
   deleteQuietly(destination.uri);
-  file.move(destination);
+  await file.move(destination);
   return { uri: file.uri, width: rendered.width, height: rendered.height, bytes };
 }
 

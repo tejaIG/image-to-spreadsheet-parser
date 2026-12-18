@@ -4,6 +4,7 @@ import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { getReceiptRepository } from '@/db/database';
+import { clearAnonymousSession } from '@/features/auth/anonymousAuth';
 import { cleanExports } from '@/features/receipts/export';
 import { cleanupAllTemporaryImages } from '@/features/receipts/image';
 import { PRIVACY_NOTICE } from '@/features/receipts/privacy';
@@ -19,6 +20,7 @@ export default function PrivacyScreen() {
       await (await getReceiptRepository()).removeAll();
       cleanupAllTemporaryImages();
       cleanExports(true);
+      clearAnonymousSession();
       Alert.alert('Receipts deleted', 'All receipt records on this device were deleted.', [
         { text: 'OK', onPress: () => router.back() },
       ]);

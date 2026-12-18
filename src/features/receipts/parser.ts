@@ -1,11 +1,18 @@
 // Live / mock parser adapter (README §8, §12).
+import { File } from 'expo-file-system';
+import {
+  AnonymousAuthError,
+  clearAnonymousSession,
+  getAnonymousAccessToken,
+  type AnonymousAuthConfig,
+} from '@/features/auth/anonymousAuth';
 import type { PreparedImage } from './image';
 import type { ParseResult, ReceiptFields } from './types';
 import { normalizeFields } from './validation';
 
 export type ParserConfig =
   | { mode: 'mock' }
-  | { mode: 'live'; url: string; publishableKey: string | null };
+  | { mode: 'live'; url: string; publishableKey: string | null; supabaseUrl?: string | null };
 
 export type ParseErrorCode =
   | 'INVALID_IMAGE'
@@ -61,6 +68,8 @@ export function errorMessage(code: ParseErrorCode): string {
       return "We couldn't read this receipt. Try a clearer photo or enter the details manually.";
     case 'RATE_LIMITED':
       return "You've scanned a lot recently. Try again later or enter the details manually.";
+    case 'UNAUTHORIZED':
+      return 'Your anonymous scanning session expired. Try again or enter the details manually.';
     case 'SCANNING_UNAVAILABLE':
       return 'Scanning is temporarily unavailable. Your saved receipts still work.';
     case 'PARSE_TIMEOUT':
@@ -84,7 +93,7 @@ export function errorMessage(code: ParseErrorCode): string {
  * so production builds never silently fall back to mock output.
  */
 export function resolveParserConfig(
-  env: { mode?: string; url?: string; publishableKey?: string },
+  env: { mode?: string; url?: string; publishableKey?: string; supabaseUrl?: string },
   isDev: boolean,
 ): ParserConfig {
   const mode = env.mode?.trim().toLowerCase() || (isDev ? 'mock' : '');
@@ -92,7 +101,17 @@ export function resolveParserConfig(
   if (mode === 'live') {
     const url = env.url?.trim();
     if (!url || !/^https?:\/\//.test(url)) throw new ParseError('CONFIG_ERROR');
-    return { mode: 'live', url, publishableKey: env.publishableKey?.trim() || null };
+    const supabaseUrlRaw = env.supabaseUrl?.trim() || null;
+    if (supabaseUrlRaw && !/^https?:\/\//.test(supabaseUrlRaw)) {
+      throw new ParseError('CONFIG_ERROR');
+    }
+    const config: ParserConfig = {
+      mode: 'live',
+      url,
+      publishableKey: env.publishableKey?.trim() || null,
+    };
+    if (supabaseUrlRaw) config.supabaseUrl = supabaseUrlRaw;
+    return config;
   }
   throw new ParseError('CONFIG_ERROR');
 }
@@ -103,6 +122,7 @@ export function parserConfigFromEnv(): ParserConfig {
       mode: process.env.EXPO_PUBLIC_PARSER_MODE,
       url: process.env.EXPO_PUBLIC_PARSE_RECEIPT_URL,
       publishableKey: process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+      supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL,
     },
     typeof __DEV__ !== 'undefined' && __DEV__,
   );
@@ -166,9 +186,18 @@ type ParseOptions = {
   timeoutMs?: number;
   config?: ParserConfig;
   fetchImpl?: typeof fetch;
+  getAccessToken?: (authConfig: AnonymousAuthConfig, signal?: AbortSignal) => Promise<string>;
+  clearSession?: () => void;
 };
 
-/** One request per call. No automatic retries (they may be billable). */
+function buildImageForm(image: PreparedImage): FormData {
+  const form = new FormData();
+  // Expo's fetch encodes the native File as a multipart attachment.
+  form.append('image', new File(image.uri), 'receipt.jpg');
+  return form;
+}
+
+/** One parse request per call. No automatic retries on billable errors. */
 export async function parseReceipt(image: PreparedImage, options: ParseOptions): Promise<ParseResult> {
   const config = options.config ?? parserConfigFromEnv();
   if (config.mode === 'mock') {
@@ -187,27 +216,65 @@ export async function parseReceipt(image: PreparedImage, options: ParseOptions):
   if (options.signal.aborted) controller.abort();
   options.signal.addEventListener('abort', onAbort);
 
-  try {
-    const form = new FormData();
-    // React Native's FormData accepts a file descriptor object; the boundary is set by fetch.
-    form.append('image', { uri: image.uri, name: 'receipt.jpg', type: 'image/jpeg' } as unknown as Blob);
+  const authConfig: AnonymousAuthConfig | null =
+    config.supabaseUrl && config.publishableKey
+      ? { supabaseUrl: config.supabaseUrl, publishableKey: config.publishableKey }
+      : null;
+
+  const acquireToken = options.getAccessToken ?? getAnonymousAccessToken;
+  const resetSession = options.clearSession ?? clearAnonymousSession;
+
+  const resolveHeaders = async (): Promise<Record<string, string>> => {
     const headers: Record<string, string> = { Accept: 'application/json' };
-    if (config.publishableKey) {
+    if (authConfig) {
+      let token: string;
+      try {
+        token = await acquireToken(authConfig, controller.signal);
+      } catch (error) {
+        if (error instanceof AnonymousAuthError) {
+          if (error.code === 'CANCELED') {
+            throw new ParseError(options.signal.aborted ? 'CANCELED' : 'PARSE_TIMEOUT');
+          }
+          if (error.code === 'AUTH_NETWORK_ERROR') throw new ParseError('NETWORK_ERROR');
+        }
+        throw new ParseError('UNAUTHORIZED');
+      }
+      headers.apikey = authConfig.publishableKey;
+      headers.Authorization = `Bearer ${token}`;
+    } else if (config.publishableKey) {
       headers.apikey = config.publishableKey;
       headers.Authorization = `Bearer ${config.publishableKey}`;
     }
-    let response: Response;
+    return headers;
+  };
+
+  const postImage = async (headers: Record<string, string>): Promise<Response> => {
+    if (controller.signal.aborted) {
+      throw new ParseError(timedOut ? 'PARSE_TIMEOUT' : 'CANCELED');
+    }
     try {
-      response = await (options.fetchImpl ?? fetch)(config.url, {
+      return await (options.fetchImpl ?? fetch)(config.url, {
         method: 'POST',
         headers,
-        body: form,
+        body: buildImageForm(image),
         signal: controller.signal,
       });
     } catch {
       if (options.signal.aborted) throw new ParseError('CANCELED');
       throw new ParseError(timedOut ? 'PARSE_TIMEOUT' : 'NETWORK_ERROR');
     }
+  };
+
+  try {
+    let response = await postImage(await resolveHeaders());
+
+    // A 401 is rejected in auth.ts before any AI provider call (never billable).
+    // If using anonymous auth, refresh once with a clean session.
+    if (response.status === 401 && authConfig) {
+      resetSession();
+      response = await postImage(await resolveHeaders());
+    }
+
     let body: unknown = null;
     try {
       body = await response.json();
@@ -216,7 +283,10 @@ export async function parseReceipt(image: PreparedImage, options: ParseOptions):
     }
     if (!response.ok) {
       const retryAfter = Number(response.headers.get('Retry-After'));
-      throw new ParseError(errorCodeFor(response.status, body), Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null);
+      throw new ParseError(
+        errorCodeFor(response.status, body),
+        Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
+      );
     }
     const result = coerceParseResult(body);
     if (!result) throw new ParseError('PARSE_FAILED');
