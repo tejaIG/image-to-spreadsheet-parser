@@ -1,4 +1,4 @@
-import { router } from 'expo-router';
+import { router, Stack } from 'expo-router';
 import { useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -7,8 +7,7 @@ import { getReceiptRepository } from '@/db/database';
 import { clearAnonymousSession } from '@/features/auth/anonymousAuth';
 import { cleanExports } from '@/features/receipts/export';
 import { cleanupAllTemporaryImages } from '@/features/receipts/image';
-import { PRIVACY_NOTICE } from '@/features/receipts/privacy';
-import { spacing, useColors } from '@/theme';
+import { layout, spacing, type, useColors } from '@/theme';
 
 export default function PrivacyScreen() {
   const c = useColors();
@@ -43,34 +42,41 @@ export default function PrivacyScreen() {
   };
 
   return (
-    <ScrollView style={{ backgroundColor: c.background }} contentContainerStyle={styles.content}>
-      <Text style={[styles.heading, { color: c.text }]} accessibilityRole="header">
-        How your receipts are handled
-      </Text>
-      <Text style={[styles.body, { color: c.text }]}>{PRIVACY_NOTICE}</Text>
-      <Text style={[styles.body, { color: c.textSecondary }]}>
-        There is no account, cloud backup or sync. Receipt records are stored only on this device, protected by
-        your device&apos;s own security. Receipt photos are kept only while you review them. Uninstalling the app
-        removes its records; your device&apos;s own backups may behave differently.
-      </Text>
-
+    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={[layout.column, styles.content]}>
+      <Stack.Screen options={{
+        headerRight: () => <Button variant="link" title="Done" onPress={() => router.back()} />,
+      }} />
       <View style={styles.section}>
-        <Text style={[styles.heading, { color: c.text }]} accessibilityRole="header">
-          Local data
+        <Text style={[type.heading, { color: c.text }]} accessibilityRole="header">How scans work</Text>
+        <Text style={[type.body, { color: c.textSecondary }]}>
+          Our processing service and AI provider receive your photo to read the receipt.
+          We don’t intentionally keep photos on our servers. Only scan information you’re comfortable sharing.
         </Text>
-        <Text style={[styles.body, { color: c.textSecondary }]}>
-          Deleting removes saved receipt records and temporary receipt files from this app. It can&apos;t remove
-          files you already exported or shared, or data a processing provider may have retained.
+      </View>
+      <View style={styles.section}>
+        <Text style={[type.heading, { color: c.text }]} accessibilityRole="header">What stays on your device</Text>
+        <Text style={[type.body, { color: c.textSecondary }]}>
+          ReceiptSheet keeps the photo until you finish reviewing it. Saved details stay on this
+          device and use its security. There’s no ReceiptSheet account, cloud backup or sync.
         </Text>
-        <Button title="Delete all local receipts" variant="destructive" onPress={confirmDeleteAll} loading={deleting} />
+        <Text style={[type.body, { color: c.textSecondary }]}>
+          Uninstalling the app removes local records. Device backups may still contain copies.
+        </Text>
+      </View>
+      <View style={[styles.section, styles.delete, { borderColor: c.border }]}>
+        <Text style={[type.heading, { color: c.text }]} accessibilityRole="header">Clear local data</Text>
+        <Text style={[type.body, { color: c.textSecondary }]}>
+          This removes saved receipts and temporary files from the app. It won’t delete exports,
+          shared copies or data held by processing providers.
+        </Text>
+        <Button title="Delete all local receipts" icon={{ ios: 'trash', android: 'delete', web: 'delete' }} variant="destructive" onPress={confirmDeleteAll} loading={deleting} />
       </View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl },
-  section: { gap: spacing.md, marginTop: spacing.lg },
-  heading: { fontSize: 20, fontWeight: '600' },
-  body: { fontSize: 17, lineHeight: 24 },
+  content: { paddingTop: spacing.lg, paddingBottom: spacing.xxl, gap: spacing.lg },
+  section: { gap: spacing.sm },
+  delete: { paddingTop: spacing.lg, borderTopWidth: StyleSheet.hairlineWidth },
 });

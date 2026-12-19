@@ -26,13 +26,43 @@ export function cleanExports(all = false): void {
   }
 }
 
+export type ExportDestination = 'share' | 'folder';
+
 /**
- * Writes every saved receipt to a CSV file and opens the native share sheet.
- * Resolves when the sheet closes; that does not prove the file was saved anywhere.
+ * Exports every saved receipt. Sharing resolves when the share sheet closes.
+ * Folder export resolves after the file is written to the chosen location.
  */
-export async function exportReceiptsCsv(): Promise<'shared' | 'empty'> {
+export async function exportReceiptsCsv(
+  destination: ExportDestination = 'share',
+): Promise<'shared' | 'saved' | 'empty' | 'canceled'> {
   const receipts = await (await getReceiptRepository()).list();
   if (receipts.length === 0) return 'empty';
+
+  const csv = serializeReceipts(receipts);
+  if (destination === 'folder') {
+    let folder: Directory;
+    try {
+      folder = await Directory.pickDirectoryAsync();
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'ERR_PICKER_CANCELLED') return 'canceled';
+      throw error;
+    }
+
+    const file = folder.createFile(exportFileName(), CSV_MIME_TYPE);
+    try {
+      await file.write(csv);
+    } catch (error) {
+      // Remove an incomplete copy if writing fails.
+      try {
+        file.delete();
+      } catch {
+        // Best-effort cleanup if access to the selected folder was lost.
+      }
+      throw error;
+    }
+    return 'saved';
+  }
+
   if (!(await Sharing.isAvailableAsync())) {
     throw new ExportError("Sharing isn't available on this device.");
   }
@@ -42,7 +72,7 @@ export async function exportReceiptsCsv(): Promise<'shared' | 'empty'> {
   dir.create({ intermediates: true, idempotent: true });
   const file = new File(dir, exportFileName());
   file.create({ overwrite: true });
-  await file.write(serializeReceipts(receipts));
+  await file.write(csv);
 
   await Sharing.shareAsync(file.uri, {
     mimeType: CSV_MIME_TYPE,

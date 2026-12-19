@@ -117,6 +117,13 @@ export async function prepareImage(picked: PickedImage, draftId: string): Promis
   return { uri: file.uri, width: rendered.width, height: rendered.height, bytes };
 }
 
+// Router parameters are decoded during navigation. Rebuild the URI from the ID
+// so escaped directory names in the native cache path stay intact.
+export function draftImageUri(id: string): string | null {
+  if (typeof id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) return null;
+  return new File(Paths.cache, 'receipt-drafts', id + '.jpg').uri;
+}
+
 /** Deletes a draft's temporary image (on save or discard). */
 export function deleteDraftImage(uri: string | null | undefined) {
   deleteQuietly(uri);

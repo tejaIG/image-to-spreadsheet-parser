@@ -3,6 +3,10 @@ import { FIELD_KEYS, type FieldKey, type ReceiptFields } from './types';
 
 export type FormValues = Record<FieldKey, string>;
 
+export function hasFormChanges(values: FormValues, initial: FormValues): boolean {
+  return FIELD_KEYS.some((key) => values[key] !== initial[key]);
+}
+
 /** Parsed nulls become empty inputs (shown with a "Not found" placeholder), never defaults. */
 export function toFormValues(fields: ReceiptFields): FormValues {
   const values = {} as FormValues;

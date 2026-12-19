@@ -5,9 +5,23 @@ import { useColorScheme } from 'react-native';
 import { getDatabase } from '@/db/database';
 import { cleanExports } from '@/features/receipts/export';
 import { sweepStaleDraftImages } from '@/features/receipts/image';
+import { useColors } from '@/theme';
 
 export default function RootLayout() {
   const scheme = useColorScheme();
+  const c = useColors();
+  const base = scheme === 'dark' ? DarkTheme : DefaultTheme;
+  const theme = {
+    ...base,
+    colors: {
+      ...base.colors,
+      background: c.background,
+      card: c.background,
+      text: c.text,
+      border: c.border,
+      primary: c.accent,
+    },
+  };
 
   useEffect(() => {
     sweepStaleDraftImages();
@@ -19,11 +33,17 @@ export default function RootLayout() {
   }, []);
 
   return (
-    <ThemeProvider value={scheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <Stack>
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="review" options={{ title: 'Review receipt', headerBackTitle: 'Back' }} />
-        <Stack.Screen name="receipt/[id]" options={{ title: 'Edit receipt', headerBackTitle: 'Back' }} />
+    <ThemeProvider value={theme}>
+      <Stack
+        screenOptions={{
+          headerShadowVisible: false,
+          headerBackButtonDisplayMode: 'minimal',
+          headerTintColor: c.text,
+          contentStyle: { backgroundColor: c.background },
+        }}>
+        <Stack.Screen name="(tabs)" options={{ title: 'Back', headerShown: false }} />
+        <Stack.Screen name="review" options={{ title: 'Review receipt' }} />
+        <Stack.Screen name="receipt/[id]" options={{ title: 'Edit receipt' }} />
         <Stack.Screen name="privacy" options={{ title: 'Privacy & data', presentation: 'modal' }} />
       </Stack>
     </ThemeProvider>

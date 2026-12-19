@@ -1,51 +1,56 @@
-import { Image } from 'expo-image';
-import { router, useLocalSearchParams, useNavigation, usePreventRemove } from 'expo-router';
+import { Redirect, router, useLocalSearchParams, usePreventRemove } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 
+import { FormScrollView } from '@/components/FormScrollView';
 import { Button } from '@/components/Button';
-import { FieldInput } from '@/components/FieldInput';
+import { ReceiptPhoto } from '@/components/ReceiptPhoto';
+import { ReceiptFieldsForm, type FormHandle } from '@/components/ReceiptFieldsForm';
 import {
   createRequestTracker,
   fromFormValues,
+  hasFormChanges,
   toFormValues,
   type FormValues,
 } from '@/features/receipts/draft';
-import { deleteDraftImage } from '@/features/receipts/image';
+import { deleteDraftImage, draftImageUri, type PreparedImage } from '@/features/receipts/image';
 import { errorMessage, ParseError, parseReceipt, type ParseErrorCode } from '@/features/receipts/parser';
 import { saveDraft } from '@/features/receipts/receipts';
 import { EMPTY_FIELDS, type FieldKey } from '@/features/receipts/types';
 import { totalsWarning, validateForSave, type FieldErrors } from '@/features/receipts/validation';
-import { radius, spacing, useColors } from '@/theme';
+import { layout, spacing, type, useColors, useLayout } from '@/theme';
 
 type Phase = 'parsing' | 'failed' | 'form';
 
-const MONEY_KEYBOARD = Platform.select({ ios: 'numbers-and-punctuation', default: 'numeric' } as const);
-
 export default function ReviewScreen() {
-  const c = useColors();
-  const navigation = useNavigation();
-  const params = useLocalSearchParams<{ draftId: string; imageUri: string; width: string; height: string; bytes: string }>();
-  const { draftId, imageUri } = params;
-  const image = useMemo(
-    () => ({ uri: imageUri, width: Number(params.width), height: Number(params.height), bytes: Number(params.bytes) }),
-    [imageUri, params.width, params.height, params.bytes],
-  );
+  const { draftId, width, height, bytes } = useLocalSearchParams<{
+    draftId: string; width: string; height: string; bytes: string;
+  }>();
+  const uri = draftImageUri(draftId);
+  const image = useMemo(() => uri ? { uri, width: Number(width), height: Number(height), bytes: Number(bytes) } : null,
+    [uri, width, height, bytes]);
+  if (!image) return <Redirect href="/" />;
+  return <ReviewDraft key={draftId} draftId={draftId} image={image} />;
+}
 
+function ReviewDraft({ draftId, image }: { draftId: string; image: PreparedImage }) {
+  const c = useColors();
+  const { wide } = useLayout();
+  const imageUri = image.uri;
   const [phase, setPhase] = useState<Phase>('parsing');
   const [failure, setFailure] = useState<ParseErrorCode | null>(null);
   const [values, setValues] = useState<FormValues>(toFormValues(EMPTY_FIELDS));
   const [fromParser, setFromParser] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const [initial, setInitial] = useState(values);
+  const dirty = hasFormChanges(values, initial);
+  const form = useRef<FormHandle>(null);
   const [showErrors, setShowErrors] = useState(false);
   const [saving, setSaving] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -63,7 +68,9 @@ export default function ReviewScreen() {
     parseReceipt(image, { signal: abort.signal })
       .then((result) => {
         if (!tracker.isCurrent(token)) return; // canceled or superseded
-        setValues(toFormValues(result.receipt));
+        const parsed = toFormValues(result.receipt);
+        setInitial(parsed);
+        setValues(parsed);
         setFromParser(true);
         setPhase('form');
       })
@@ -109,10 +116,17 @@ export default function ReviewScreen() {
   };
 
   // Confirm before discarding a draft the user has edited.
-  usePreventRemove(dirty && !leaving, ({ data }) => {
+  usePreventRemove(dirty && !leaving, ({ repeat }) => {
     Alert.alert('Discard this receipt?', 'Your changes will be lost.', [
       { text: 'Keep editing', style: 'cancel' },
-      { text: 'Discard', style: 'destructive', onPress: () => navigation.dispatch(data.action) },
+      {
+        text: 'Discard',
+        style: 'destructive',
+        onPress: () => {
+          setInitial(values);
+          repeat();
+        },
+      },
     ]);
   });
 
@@ -121,9 +135,8 @@ export default function ReviewScreen() {
   const errors: FieldErrors = showErrors ? validation.errors : {};
   const warning = totalsWarning(validation.fields);
 
-  const update = (key: FieldKey) => (text: string) => {
+  const update = (key: FieldKey, text: string) => {
     setValues((v) => ({ ...v, [key]: text }));
-    setDirty(true);
   };
 
   const save = async () => {
@@ -131,6 +144,7 @@ export default function ReviewScreen() {
     const result = validateForSave(fromFormValues(values));
     if (!result.ok) {
       setShowErrors(true);
+      form.current?.focusError(result.errors);
       return;
     }
     savingRef.current = true;
@@ -147,139 +161,64 @@ export default function ReviewScreen() {
     }
   };
 
-  const placeholder = (required: boolean) => (fromParser ? 'Not found' : required ? 'Required' : 'Optional');
-
-  const preview = (
-    <Image
-      source={{ uri: imageUri }}
-      style={[styles.preview, { backgroundColor: c.surface }]}
-      contentFit="contain"
-      accessibilityLabel="Receipt photo"
-    />
-  );
-
-  if (phase === 'parsing') {
+  if (phase !== 'form') {
+    const canRetry = failure && !['CONFIG_ERROR', 'METHOD_NOT_ALLOWED', 'INVALID_IMAGE', 'UNSUPPORTED_IMAGE', 'IMAGE_TOO_LARGE'].includes(failure);
     return (
-      <View style={[styles.center, { backgroundColor: c.background }]}>
-        {preview}
-        <ActivityIndicator size="large" color={c.accent} accessibilityLabel="Reading your receipt" />
-        <Text style={[styles.title, { color: c.text }]}>Reading your receipt…</Text>
-        <Text style={[styles.body, { color: c.textSecondary }]}>Extracting the details.</Text>
-        <Button title="Cancel" variant="plain" onPress={cancelParse} />
-      </View>
-    );
-  }
-
-  if (phase === 'failed' && failure) {
-    const canRetry = !['CONFIG_ERROR', 'METHOD_NOT_ALLOWED', 'INVALID_IMAGE', 'UNSUPPORTED_IMAGE', 'IMAGE_TOO_LARGE'].includes(failure);
-    return (
-      <View style={[styles.center, { backgroundColor: c.background }]}>
-        {preview}
-        <Text style={[styles.body, { color: c.text, textAlign: 'center' }]} accessibilityLiveRegion="polite">
-          {errorMessage(failure)}
-        </Text>
-        <View style={styles.actions}>
-          {canRetry && <Button title="Try again" onPress={retry} />}
-          <Button title="Enter details manually" variant="secondary" onPress={enterManually} />
-          <Button title="Choose another photo" variant="plain" onPress={() => router.back()} />
-        </View>
-      </View>
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={[layout.column, styles.status]}>
+        <ReceiptPhoto image={image} mode="standalone" />
+        {phase === 'parsing' ? (
+          <>
+            <View style={styles.progress}>
+              <ActivityIndicator color={c.accent} />
+              <Text style={[type.heading, styles.reading, { color: c.text }]} accessibilityLiveRegion="polite">Reading receipt…</Text>
+            </View>
+            <Button title="Cancel" variant="secondary" onPress={cancelParse} />
+          </>
+        ) : (
+          <>
+            <View style={styles.message} accessibilityRole="alert">
+              <Text style={[type.heading, styles.center, { color: c.text }]}>
+                {failure === 'CANCELED' ? 'Scan canceled' : 'Couldn’t finish scanning'}
+              </Text>
+              {failure !== 'CANCELED' && (
+                <Text style={[type.body, styles.center, { color: c.textSecondary }]}>
+                  {errorMessage(failure ?? 'UNKNOWN')}
+                </Text>
+              )}
+            </View>
+            <View style={styles.actions}>
+              {canRetry && <Button title="Try again" onPress={retry} />}
+              <Button title="Enter details manually" variant={canRetry ? 'secondary' : 'primary'} onPress={enterManually} />
+              <Button title="Choose another photo" variant="plain" onPress={() => router.back()} />
+            </View>
+          </>
+        )}
+      </ScrollView>
     );
   }
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.flex, { backgroundColor: c.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}>
-      <ScrollView
-        contentContainerStyle={styles.form}
-        contentInsetAdjustmentBehavior="automatic"
-        keyboardShouldPersistTaps="handled">
-        {preview}
-        <FieldInput
-          label="Merchant"
-          value={values.merchant}
-          onChangeText={update('merchant')}
-          placeholder={placeholder(true)}
-          error={errors.merchant}
-          autoCapitalize="words"
-          maxLength={200}
-        />
-        <FieldInput
-          label="Date"
-          value={values.date}
-          onChangeText={update('date')}
-          placeholder={placeholder(false)}
-          hint="YYYY-MM-DD"
-          error={errors.date}
-          keyboardType={MONEY_KEYBOARD}
-          autoCorrect={false}
-          maxLength={10}
-        />
-        <View style={styles.pair}>
-          <FieldInput
-            label="Subtotal"
-            value={values.subtotal}
-            onChangeText={update('subtotal')}
-            placeholder={placeholder(false)}
-            error={errors.subtotal}
-            keyboardType={MONEY_KEYBOARD}
-            autoCorrect={false}
-          />
-          <FieldInput
-            label="Tax"
-            value={values.tax}
-            onChangeText={update('tax')}
-            placeholder={placeholder(false)}
-            error={errors.tax}
-            keyboardType={MONEY_KEYBOARD}
-            autoCorrect={false}
-          />
-        </View>
-        <View style={styles.pair}>
-          <FieldInput
-            label="Total"
-            value={values.total}
-            onChangeText={update('total')}
-            placeholder={placeholder(true)}
-            hint="Use a minus sign for a refund"
-            error={errors.total}
-            keyboardType={MONEY_KEYBOARD}
-            autoCorrect={false}
-          />
-          <FieldInput
-            label="Currency"
-            value={values.currency}
-            onChangeText={update('currency')}
-            placeholder={placeholder(false)}
-            hint="e.g. USD"
-            error={errors.currency}
-            autoCapitalize="characters"
-            autoCorrect={false}
-            maxLength={3}
-          />
-        </View>
-        {warning && (
-          <Text style={[styles.warning, { color: c.warning, borderColor: c.warning }]} accessibilityLiveRegion="polite">
-            ⚠︎ {warning}
-          </Text>
-        )}
-        <Text style={[styles.body, { color: c.textSecondary }]}>Check the details before saving this receipt.</Text>
+    <FormScrollView contentContainerStyle={[layout.column, styles.form, wide && styles.split]}>
+      <ReceiptPhoto image={image} mode={wide ? 'column' : 'inline'} />
+      <View style={[styles.fields, wide && layout.fill]}>
+        <ReceiptFieldsForm ref={form} values={values} errors={errors} warning={warning} fromParser={fromParser} onChange={update} />
         <Button title="Save receipt" onPress={save} loading={saving} />
-      </ScrollView>
-    </KeyboardAvoidingView>
+      </View>
+    </FormScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.lg, gap: spacing.md },
-  preview: { width: '100%', height: 200, borderRadius: radius.md },
-  title: { fontSize: 20, fontWeight: '600' },
-  body: { fontSize: 15, lineHeight: 20 },
-  actions: { alignSelf: 'stretch', gap: spacing.sm },
-  form: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl * 2 },
-  pair: { flexDirection: 'row', gap: spacing.md },
-  warning: { fontSize: 15, lineHeight: 20, borderWidth: 1, borderRadius: radius.sm, padding: spacing.sm },
+  status: { paddingTop: spacing.md, paddingBottom: spacing.xxl, gap: spacing.xl },
+  reading: { flexShrink: 1 },
+  progress: {
+    flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
+    gap: spacing.compact,
+  },
+  message: { gap: spacing.sm },
+  center: { textAlign: 'center' },
+  actions: { gap: spacing.compact },
+  form: { paddingTop: spacing.md, paddingBottom: spacing.xxl, gap: spacing.lg },
+  split: { flexDirection: 'row', ...layout.wide, gap: spacing.xl, paddingTop: spacing.xl },
+  fields: { gap: spacing.sm },
 });

@@ -1,35 +1,34 @@
-import { router, useLocalSearchParams, useNavigation, usePreventRemove } from 'expo-router';
+import { router, useLocalSearchParams, usePreventRemove } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 
+import { FormScrollView } from '@/components/FormScrollView';
 import { Button } from '@/components/Button';
-import { ReceiptFieldsForm } from '@/components/ReceiptFieldsForm';
+import { ReceiptFieldsForm, type FormHandle } from '@/components/ReceiptFieldsForm';
 import { getReceiptRepository } from '@/db/database';
-import { fromFormValues, toFormValues, type FormValues } from '@/features/receipts/draft';
+import { fromFormValues, hasFormChanges, toFormValues, type FormValues } from '@/features/receipts/draft';
 import { ReceiptNotFoundError } from '@/features/receipts/repository';
 import type { FieldKey } from '@/features/receipts/types';
 import { totalsWarning, validateForSave, type FieldErrors } from '@/features/receipts/validation';
-import { spacing, useColors } from '@/theme';
+import { layout, spacing, type, useColors } from '@/theme';
 
 type Load = { state: 'loading' } | { state: 'missing' } | { state: 'failed' } | { state: 'ready' };
 
 export default function EditReceiptScreen() {
   const c = useColors();
-  const navigation = useNavigation();
   const { id } = useLocalSearchParams<{ id: string }>();
 
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [values, setValues] = useState<FormValues | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const [initial, setInitial] = useState<FormValues | null>(null);
+  const dirty = !!values && !!initial && hasFormChanges(values, initial);
+  const form = useRef<FormHandle>(null);
   const [showErrors, setShowErrors] = useState(false);
   const [busy, setBusy] = useState<'saving' | 'deleting' | null>(null);
   const [leaving, setLeaving] = useState(false);
@@ -42,7 +41,9 @@ export default function EditReceiptScreen() {
       .then((receipt) => {
         if (!active) return;
         if (!receipt) return setLoad({ state: 'missing' });
-        setValues(toFormValues(receipt));
+        const saved = toFormValues(receipt);
+        setInitial(saved);
+        setValues(saved);
         setLoad({ state: 'ready' });
       })
       .catch(() => active && setLoad({ state: 'failed' }));
@@ -55,10 +56,17 @@ export default function EditReceiptScreen() {
     if (leaving) router.back();
   }, [leaving]);
 
-  usePreventRemove(dirty && !leaving, ({ data }) => {
+  usePreventRemove(dirty && !leaving, ({ repeat }) => {
     Alert.alert('Discard changes?', 'Your edits to this receipt will be lost.', [
       { text: 'Keep editing', style: 'cancel' },
-      { text: 'Discard', style: 'destructive', onPress: () => navigation.dispatch(data.action) },
+      {
+        text: 'Discard',
+        style: 'destructive',
+        onPress: () => {
+          setInitial(values);
+          repeat();
+        },
+      },
     ]);
   });
 
@@ -84,12 +92,12 @@ export default function EditReceiptScreen() {
 
   if (load.state !== 'ready' || !values) {
     return (
-      <View style={[styles.center, { backgroundColor: c.background }]}>
+      <View style={[layout.column, layout.centered, { backgroundColor: c.background }]}>
         {load.state === 'loading' ? (
           <ActivityIndicator color={c.accent} accessibilityLabel="Loading receipt" />
         ) : (
           <>
-            <Text style={[styles.body, { color: c.text }]}>
+            <Text style={[type.body, styles.message, { color: c.text }]}>
               {load.state === 'missing' ? 'This receipt no longer exists.' : "Couldn't open this receipt."}
             </Text>
             <Button title="Back to receipts" variant="secondary" onPress={() => router.back()} />
@@ -104,13 +112,13 @@ export default function EditReceiptScreen() {
 
   const change = (key: FieldKey, text: string) => {
     setValues((v) => (v ? { ...v, [key]: text } : v));
-    setDirty(true);
   };
 
   const save = () => {
     const result = validateForSave(fromFormValues(values));
     if (!result.ok) {
       setShowErrors(true);
+      form.current?.focusError(result.errors);
       return;
     }
     void run('saving', async () => (await getReceiptRepository()).update(id, result.fields), "Couldn't save changes");
@@ -129,36 +137,31 @@ export default function EditReceiptScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.flex, { backgroundColor: c.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}>
-      <ScrollView
-        contentContainerStyle={styles.form}
-        contentInsetAdjustmentBehavior="automatic"
-        keyboardShouldPersistTaps="handled">
-        <ReceiptFieldsForm
-          values={values}
-          errors={errors}
-          warning={totalsWarning(validation.fields)}
-          onChange={change}
-        />
-        <Button title="Save changes" onPress={save} loading={busy === 'saving'} disabled={busy !== null} />
+    <FormScrollView contentContainerStyle={[layout.column, styles.form]}>
+      <ReceiptFieldsForm
+        ref={form}
+        values={values}
+        errors={errors}
+        warning={totalsWarning(validation.fields)}
+        onChange={change}
+      />
+      <View style={styles.actions}>
+        <Button title="Save changes" onPress={save} loading={busy === 'saving'} disabled={!dirty || busy !== null} />
         <Button
           title="Delete receipt"
           variant="destructive"
+          icon={{ ios: 'trash', android: 'delete', web: 'delete' }}
           onPress={confirmDelete}
           loading={busy === 'deleting'}
           disabled={busy !== null}
         />
-      </ScrollView>
-    </KeyboardAvoidingView>
+      </View>
+    </FormScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.lg, gap: spacing.md },
-  body: { fontSize: 17, textAlign: 'center' },
-  form: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl * 2 },
+  message: { textAlign: 'center' },
+  form: { paddingTop: spacing.lg, gap: spacing.sm, paddingBottom: spacing.xxl },
+  actions: { gap: spacing.sm },
 });

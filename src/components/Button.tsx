@@ -1,38 +1,65 @@
+import { useState, type ComponentProps } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
 
-import { minTouch, radius, spacing, useColors } from '@/theme';
+import { AppSymbol } from '@/components/AppSymbol';
+import { minTouch, radius, spacing, type, useColors } from '@/theme';
 
 type Props = {
   title: string;
   onPress: () => void;
-  variant?: 'primary' | 'secondary' | 'plain' | 'destructive';
+  variant?: 'primary' | 'secondary' | 'plain' | 'destructive' | 'link';
+  icon?: ComponentProps<typeof AppSymbol>['name'];
+  iconOnly?: boolean;
   disabled?: boolean;
   loading?: boolean;
   accessibilityHint?: string;
 };
 
-export function Button({ title, onPress, variant = 'primary', disabled, loading, accessibilityHint }: Props) {
+export function Button({
+  title, onPress, variant = 'primary', icon, iconOnly, disabled, loading, accessibilityHint,
+}: Props) {
   const c = useColors();
-  const inactive = disabled || loading;
-  const background = variant === 'primary' ? c.accent : variant === 'secondary' ? c.surface : 'transparent';
-  const color =
-    variant === 'primary' ? c.onAccent : variant === 'destructive' ? c.danger : c.accent;
+  const [focused, setFocused] = useState(false);
+  const inactive = Boolean(disabled || loading);
+  const colors = {
+    primary: { backgroundColor: c.accent, color: c.onAccent },
+    secondary: { backgroundColor: c.surface, color: c.text },
+    plain: { backgroundColor: 'transparent', color: c.text },
+    link: { backgroundColor: 'transparent', color: c.accent },
+    destructive: { backgroundColor: 'transparent', color: c.danger },
+  };
+  const subdued = variant === 'link' || variant === 'destructive';
+  const { color, backgroundColor } = disabled && !loading
+    ? { backgroundColor: c.surface, color: c.textSecondary }
+    : colors[variant];
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityHint={accessibilityHint}
-      accessibilityState={{ disabled: !!inactive, busy: !!loading }}
+      accessibilityState={{ disabled: inactive, busy: !!loading }}
       disabled={inactive}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       onPress={onPress}
       style={({ pressed }) => [
         styles.base,
-        { backgroundColor: background, opacity: inactive ? 0.5 : pressed ? 0.75 : 1 },
+        variant === 'link' && styles.link,
+        iconOnly && styles.icon,
+        { backgroundColor, opacity: pressed ? 0.68 : 1 },
+        focused && { outlineColor: c.accent, outlineWidth: 2, outlineOffset: 2 },
       ]}>
       {loading ? (
         <ActivityIndicator color={color} />
       ) : (
-        <Text style={[styles.label, { color }]}>{title}</Text>
+        <>
+          {icon && <AppSymbol name={icon} tintColor={color} weight="medium" size={iconOnly ? 23 : subdued ? 17 : 21} />}
+          {!iconOnly && (
+            <Text style={[subdued ? type.link : type.action, styles.label, { color }]}>
+              {title}
+            </Text>
+          )}
+        </>
       )}
     </Pressable>
   );
@@ -40,12 +67,16 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
 
 const styles = StyleSheet.create({
   base: {
-    minHeight: minTouch,
+    minHeight: 54,
     borderRadius: radius.md,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.compact,
+    flexDirection: 'row',
+    gap: spacing.sm,
     alignItems: 'center',
     justifyContent: 'center',
-    alignSelf: 'stretch',
   },
-  label: { fontSize: 17, fontWeight: '600' },
+  link: { minHeight: minTouch, minWidth: minTouch, paddingHorizontal: 0, paddingVertical: spacing.sm, flexShrink: 1 },
+  icon: { width: minTouch, height: minTouch, paddingHorizontal: 0, marginHorizontal: -spacing.compact },
+  label: { textAlign: 'center', flexShrink: 1 },
 });

@@ -1,103 +1,106 @@
+import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { SymbolView } from 'expo-symbols';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '@/components/Button';
 import { ReceiptRow } from '@/components/ReceiptRow';
+import { ScanTarget } from '@/components/ScanTarget';
+import { TabScreen } from '@/components/TabScreen';
 import { useCapture } from '@/features/receipts/useCapture';
 import { useReceipts } from '@/features/receipts/useReceipts';
-import { minTouch, spacing, useColors } from '@/theme';
+import { layout, spacing, type, useColors, useLayout } from '@/theme';
 
 export default function HomeScreen() {
   const c = useColors();
-  const { busy, capture } = useCapture();
-  const { receipts } = useReceipts(3);
+  const { wide, short, compact } = useLayout();
+  const { activeSource, capture } = useCapture();
+  const { receipts, loading, error, refresh } = useReceipts(3);
+  const empty = !loading && !error && !receipts.length;
 
   return (
-    <SafeAreaView style={[styles.flex, { backgroundColor: c.background }]} edges={['top', 'left', 'right']}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.topBar}>
-          <Text style={[styles.appName, { color: c.text }]} accessibilityRole="header">
-            ReceiptSheet
-          </Text>
-          <Pressable
+    <TabScreen>
+      <ScrollView contentContainerStyle={[layout.column, styles.page, wide && styles.wide]}>
+        <View style={layout.toolbar}>
+          <View style={styles.brand}>
+            <Image source={require('@/assets/images/mark.png')} style={styles.mark} tintColor={c.accent} />
+            <Text style={[styles.name, { color: c.text }]} maxFontSizeMultiplier={1.3} accessibilityRole="header">
+              ReceiptSheet
+            </Text>
+          </View>
+          <Button
+            title="Privacy and data"
+            variant="plain"
+            icon={{ ios: 'info.circle', android: 'info', web: 'info' }}
+            iconOnly
             onPress={() => router.push('/privacy')}
-            accessibilityRole="button"
-            accessibilityLabel="Privacy and help"
-            hitSlop={8}
-            style={styles.infoButton}>
-            <SymbolView name={{ ios: 'info.circle', android: 'info' }} tintColor={c.accent} size={24} />
-          </Pressable>
-        </View>
-
-        <Text style={[styles.headline, { color: c.text }]}>Turn receipts into spreadsheets in seconds.</Text>
-        <Text style={[styles.body, { color: c.textSecondary }]}>
-          {"Take a photo or upload a receipt. We'll extract the details for you."}
-        </Text>
-
-        <View style={styles.icon} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-          <SymbolView name={{ ios: 'doc.text.viewfinder', android: 'receipt_long' }} tintColor={c.accent} size={72} />
-        </View>
-
-        <View style={styles.actions}>
-          <Button
-            title={busy ? 'Preparing photo…' : 'Scan receipt'}
-            onPress={() => capture('camera')}
-            disabled={busy}
-            accessibilityHint="Opens the camera"
-          />
-          <Button
-            title="Choose photo"
-            variant="secondary"
-            onPress={() => capture('library')}
-            disabled={busy}
-            accessibilityHint="Opens your photo library"
           />
         </View>
-
-        <View style={styles.recentHeader}>
-          <Text style={[styles.sectionTitle, { color: c.text }]} accessibilityRole="header">
-            Recent receipts
-          </Text>
-          {receipts.length > 0 && (
-            <Pressable onPress={() => router.navigate('/receipts')} accessibilityRole="link" hitSlop={8}>
-              <Text style={[styles.link, { color: c.accent }]}>View all</Text>
-            </Pressable>
+        <View style={[styles.content, short && styles.short, wide && !empty && styles.split, empty && styles.firstScan]}>
+          <View style={[styles.capture, wide && !empty && styles.captureColumn]}>
+            <ScanTarget firstScan={empty} />
+            {empty && (
+              <View style={styles.intro}>
+                <Text style={[type.title, styles.center, { color: c.text }]} accessibilityRole="header">Scan your first receipt</Text>
+                <Text style={[type.body, styles.center, { color: c.textSecondary }]}>
+                  Check the details from your photo before saving. Export your receipts to CSV anytime.
+                </Text>
+              </View>
+            )}
+            <Button
+              title="Scan receipt"
+              icon={{ ios: 'camera.fill', android: 'photo_camera', web: 'photo_camera' }}
+              onPress={() => capture('camera')}
+              disabled={!!activeSource}
+              loading={activeSource === 'camera'}
+              accessibilityHint="Opens the camera"
+            />
+            <Button
+              title="Choose photo"
+              variant="secondary"
+              icon={{ ios: 'photo.on.rectangle', android: 'photo_library', web: 'photo_library' }}
+              onPress={() => capture('library')}
+              disabled={!!activeSource}
+              loading={activeSource === 'library'}
+              accessibilityHint="Opens your photo library"
+            />
+          </View>
+          {!empty && (
+            <View style={wide && layout.fill}>
+              <View style={[layout.toolbar, compact && styles.compact]}>
+                <Text style={[type.heading, { color: c.text }]} accessibilityRole="header">Recent receipts</Text>
+                {receipts.length > 0 && <Button title="View all" variant="link" onPress={() => router.navigate('/receipts')} />}
+              </View>
+              {loading ? (
+                <ActivityIndicator color={c.accent} accessibilityLabel="Loading recent receipts" />
+              ) : error ? (
+                <>
+                  <Text style={[type.body, { color: c.textSecondary }]}>Couldn’t load recent receipts.</Text>
+                  <Button title="Try again" variant="link" onPress={() => void refresh()} />
+                </>
+              ) : (
+                receipts.map((receipt, index) => <ReceiptRow key={receipt.id} receipt={receipt} first={index === 0} />)
+              )}
+            </View>
           )}
         </View>
-        {receipts.length === 0 ? (
-          <Text style={[styles.body, { color: c.textSecondary }]}>Your saved receipts will appear here.</Text>
-        ) : (
-          receipts.map((r) => (
-            <ReceiptRow
-              key={r.id}
-              receipt={r}
-              onPress={() => router.push({ pathname: '/receipt/[id]', params: { id: r.id } })}
-            />
-          ))
-        )}
       </ScrollView>
-    </SafeAreaView>
+    </TabScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  content: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xl },
-  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  appName: { fontSize: 17, fontWeight: '600' },
-  infoButton: { minWidth: minTouch, minHeight: minTouch, alignItems: 'flex-end', justifyContent: 'center' },
-  headline: { fontSize: 28, fontWeight: '700', lineHeight: 34 },
-  body: { fontSize: 17, lineHeight: 22 },
-  icon: { alignItems: 'center', paddingVertical: spacing.lg },
-  actions: { gap: spacing.sm + 4 },
-  recentHeader: {
-    marginTop: spacing.lg,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  sectionTitle: { fontSize: 20, fontWeight: '600' },
-  link: { fontSize: 17 },
+  page: { flexGrow: 1, paddingTop: spacing.sm, paddingBottom: spacing.lg },
+  wide: { ...layout.wide, paddingHorizontal: spacing.xxl, paddingTop: spacing.lg },
+  brand: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center', flexShrink: 1, marginLeft: -3 },
+  mark: { width: 30, height: 30 },
+  name: { fontSize: 25, lineHeight: 32, fontWeight: '700', letterSpacing: -0.8, flexShrink: 1 },
+  content: { paddingTop: spacing.compact, gap: spacing.lg },
+  short: { paddingTop: spacing.xs, gap: spacing.md },
+  split: { flexDirection: 'row', gap: spacing.xxl, paddingTop: spacing.xxl },
+  firstScan: { flexGrow: 1, justifyContent: 'center', paddingBottom: spacing.sm },
+  capture: { width: '100%', maxWidth: 416, gap: spacing.compact, alignSelf: 'center' },
+  intro: { gap: spacing.sm, marginBottom: spacing.md, alignItems: 'center' },
+  center: { textAlign: 'center', maxWidth: 336 },
+  captureColumn: { width: '42%', alignSelf: 'flex-start' },
+  compact: { flexWrap: 'wrap', rowGap: 0 },
 });
