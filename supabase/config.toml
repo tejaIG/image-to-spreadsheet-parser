@@ -1,12 +1,12 @@
 # Supabase local development & Edge Function configuration for ReceiptSheet.
-# Privacy-first architecture: zero database tables, zero storage buckets,
-# anonymous sign-ins only, and ephemeral in-memory receipt processing.
+# Receipt images and fields are processed in memory. The database holds
+# anonymous authentication records and short-lived private quota counters.
 
 project_id = "receiptsheet"
 
 [auth]
 enabled = true
-# Anonymous sign-ins power zero-PII authentication (no email, phone, or profile).
+# Anonymous sign-ins require no email, phone, or profile.
 enable_anonymous_sign_ins = true
 enable_signup = true
 

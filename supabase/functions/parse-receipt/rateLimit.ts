@@ -1,6 +1,5 @@
-// Ephemeral in-memory sliding-window rate limiter.
-// Keyed strictly by the salted one-way subject hash from auth.ts — zero DB
-// writes, zero PII, automatically pruned to bound memory usage.
+// Scan quota enforcement. Production uses the shared database reservation.
+// The in-memory limiter is retained for isolated tests.
 
 import { ParseApiError } from './errors.ts';
 
@@ -63,4 +62,57 @@ export function resolveRateLimitConfig(env: Record<string, string | undefined>):
         ? Math.floor(windowSec * 1000)
         : DEFAULT_RATE_LIMIT.windowMs,
   };
+}
+
+export interface ScanRateLimiter {
+  check(subjectKey: string, nowMs?: number): void | Promise<void>;
+}
+
+function positiveInteger(raw: string | undefined, fallback: number): number {
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+/** A database reservation is required before every provider call, including fallback calls. */
+export class DatabaseRateLimiter implements ScanRateLimiter {
+  constructor(
+    private readonly env: Record<string, string | undefined>,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  async check(subjectKey: string): Promise<void> {
+    const url = this.env.SUPABASE_URL?.replace(/\/+$/, '');
+    const serviceKey = this.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!url || !serviceKey) throw new ParseApiError('SCANNING_UNAVAILABLE');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5_000);
+    try {
+      const response = await this.fetchImpl(`${url}/rest/v1/rpc/reserve_receipt_scan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+        body: JSON.stringify({
+          subject_hash: subjectKey,
+          per_subject_hour: positiveInteger(this.env.RATE_LIMIT_MAX_REQUESTS, 20),
+          project_day: positiveInteger(this.env.RATE_LIMIT_PROJECT_DAILY, 1000),
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new ParseApiError('SCANNING_UNAVAILABLE');
+      const retryAfter: unknown = await response.json();
+      if (typeof retryAfter !== 'number' || !Number.isSafeInteger(retryAfter) || retryAfter < 0) {
+        throw new ParseApiError('SCANNING_UNAVAILABLE');
+      }
+      if (retryAfter > 0) throw new ParseApiError('RATE_LIMITED', undefined, retryAfter);
+    } catch (error) {
+      if (error instanceof ParseApiError) throw error;
+      // Fail closed when the quota database cannot be reached.
+      throw new ParseApiError('SCANNING_UNAVAILABLE');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 }

@@ -3,8 +3,7 @@
 Snap. Review. Export. A small Expo app that turns a photo of one receipt into six editable fields
 (merchant, date, subtotal, tax, total, currency), saved locally and exported as CSV.
 
-The product spec (single source of truth) lives in the project files as `README.md`; this file covers
-running the code.
+See `DESIGN.md` for the interface specification. This file covers development and deployment.
 
 ## Stack
 
@@ -36,34 +35,49 @@ npm run check       # all three
 |---|---|
 | `EXPO_PUBLIC_PARSER_MODE` | `mock` (default, sends nothing anywhere) or `live` |
 | `EXPO_PUBLIC_PARSE_RECEIPT_URL` | `parse-receipt` Edge Function URL, required in `live` mode |
-| `EXPO_PUBLIC_SUPABASE_URL` | Supabase project URL used for zero-PII Anonymous Auth |
+| `EXPO_PUBLIC_SUPABASE_URL` | Supabase project URL used for anonymous authentication |
 | `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase anon/publishable key sent with anonymous auth and scan requests |
 
 `EXPO_PUBLIC_*` values are public. Never put an AI provider key in the app.
 If the mode is unset, development builds use mock and production builds fail with a clear
 configuration error (no silent fallback to mock).
 
-## API Integration & Anonymous Auth (Milestone 2)
+## API integration and anonymous authentication
 
-The `supabase/functions/parse-receipt/` Edge Function implements a zero-storage, privacy-first
-receipt parser with **two modular AI providers** behind a single interface (`providers/types.ts`):
+The `supabase/functions/parse-receipt/` Edge Function processes receipt data in memory and supports
+two AI providers behind a single interface (`providers/types.ts`).
 
 - **Gemini API module** (`providers/gemini.ts`) — default (`AI_PROVIDER=gemini`, `GEMINI_MODEL=gemini-3.5-flash-lite`).
-- **OpenAI API module** (`providers/openai.ts`) — migration target (`AI_PROVIDER=openai`, `OPENAI_MODEL=gpt-4.1-mini`, sends `store: false` so OpenAI does not retain payloads).
-- **Anonymous Auth** (`src/features/auth/anonymousAuth.ts` + `supabase/functions/parse-receipt/auth.ts`) — uses Supabase Anonymous Sign-Ins (no email, phone, or profile). The Edge Function verifies the anonymous JWT, rate-limits in memory using a salted SHA-256 subject hash, processes image bytes strictly in memory, and never stores user data or receipt images.
+- **OpenAI API module** (`providers/openai.ts`) — optional provider (`AI_PROVIDER=openai`, `OPENAI_MODEL=gpt-4.1-mini`, sends `store: false`). Provider retention is governed by the applicable service terms and settings.
+- **Anonymous Auth** (`src/features/auth/anonymousAuth.ts` + `supabase/functions/parse-receipt/auth.ts`) — Supabase verifies each anonymous JWT. Credentials are kept in secure device storage. A service-role-only database function reserves short-lived quota counters using pseudonymous identifiers. Receipt images and extracted fields are processed in memory. The privacy screen supports deletion of local records and the scanning identity.
 
 ### Deploying & Switching Providers
 
 ```bash
 # 1. Enable Anonymous Sign-Ins in Supabase Dashboard -> Authentication -> Providers
-# 2. Set server-side secrets (see supabase/functions/parse-receipt/.env.example)
-supabase secrets set AI_PROVIDER=gemini GEMINI_API_KEY=... OPENAI_API_KEY=...
+# 2. Apply the quota and guest-retention migrations to the linked project
+npx supabase@latest db push --remote --dry-run
+npx supabase@latest db push --remote
 
-# 3. Deploy the Edge Function (--no-verify-jwt lets auth.ts verify & return structured 401s)
-supabase functions deploy parse-receipt --no-verify-jwt
+# 3. Configure server-only secrets (see supabase/functions/parse-receipt/.env.example).
+# Set GEMINI_PAID_DATA_PROCESSING=true only for a verified paid billing account.
 
-# 4. Migrate to OpenAI later with a single secret flip (no app update needed)
-supabase secrets set AI_PROVIDER=openai
+# 4. Deploy the Edge Function (--no-verify-jwt lets auth.ts verify & return structured 401s)
+npx supabase@latest functions deploy parse-receipt --no-verify-jwt --use-api
+
+# 5. To change providers, configure the new provider and update the privacy disclosures.
+```
+
+## Android production release
+
+The EAS production profile produces a signed Android App Bundle for `com.tejaig.receiptsheet`.
+Configure the public Supabase endpoint and publishable key in the EAS production environment.
+The pre-install check requires live mode and matching HTTPS endpoints.
+
+```bash
+npm run check
+npx expo-doctor
+npx eas-cli@latest build --platform android --profile production
 ```
 
 ## Layout
@@ -102,15 +116,13 @@ tests/                       unit tests
   No automatic retries.
 - **Money keyboard**: `numbers-and-punctuation` on iOS (so a minus sign is available for refunds), `numeric` on Android.
 - **Currency** is a validated 3-letter input (no picker), per spec P0.
-- **Bundle id / package** are placeholders `com.example.receiptsheet`, to be replaced before any store build.
+- **Application ID** for Android is `com.tejaig.receiptsheet`. The iOS bundle ID still needs a permanent identifier before an App Store build.
 
 ## Known limitations
 
-- Not yet run on a physical device or simulator. Typecheck, lint, unit tests and an iOS + Android
-  bundle export (`expo export`) pass in CI-like conditions only.
-- Saving, history, edit/delete, CSV export and the "Delete all" action arrive with the history milestone;
-  until then `saveDraft` rejects and the review screen shows "Couldn't save receipt".
-- The live client adapter exists, but the `parse-receipt` function is not built yet.
+- Live extraction requires an internet connection and a functioning remote provider. Users can enter receipt details manually when a scan fails.
+- Saved receipt details are local to the device. CSV export is available for external storage and spreadsheet use.
+- Simulator and emulator testing has covered receipt extraction, review, saving, editing and export. Physical-device testing and Play Console internal testing are required for the release rollout.
 
 ## Manual QA (milestone 1)
 

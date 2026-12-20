@@ -3,9 +3,8 @@
 // Privacy guarantees:
 // - Verifies Supabase Anonymous Auth JWTs directly against Supabase Auth
 //   (/auth/v1/user) without storing any user profile, PII, or request history.
-// - Derives an ephemeral one-way SHA-256 subject key (salted per runtime
-//   instance) for in-memory rate limiting so raw user IDs are never persisted
-//   or logged.
+// - Derives a stable keyed hash for short-lived scan quota counters.
+//   The verified user ID is used only in memory for account deletion.
 
 import { ParseApiError } from './errors.ts';
 
@@ -16,12 +15,14 @@ export type AuthConfig = {
   requireAnonymous: boolean;
   /** Timeout for the Supabase Auth verification request. */
   timeoutMs?: number;
+  subjectSalt?: string;
 };
 
 export type VerifiedAnonymousSession = {
-  /** Ephemeral salted hash used only for in-memory rate limiting. */
+  /** Pseudonymous hash used for scan quota counters. */
   subjectKey: string;
   isAnonymous: boolean;
+  userId: string;
 };
 
 type SupabaseUserPayload = {
@@ -47,8 +48,8 @@ function extractBearerToken(request: Request): string {
   return match[1];
 }
 
-async function hashSubject(rawUserId: string): Promise<string> {
-  const bytes = new TextEncoder().encode(`${RUNTIME_SALT}:${rawUserId}`);
+async function hashSubject(rawUserId: string, salt: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`${salt}:${rawUserId}`);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -69,7 +70,7 @@ export function resolveAuthConfig(env: Record<string, string | undefined>): Auth
     ? true
     : requireAnonRaw === 'true' || requireAnonRaw === '1';
 
-  return { supabaseUrl, supabaseAnonKey, requireAnonymous };
+  return { supabaseUrl, supabaseAnonKey, requireAnonymous, subjectSalt: env.SUPABASE_SERVICE_ROLE_KEY };
 }
 
 /**
@@ -129,11 +130,38 @@ export async function verifyAnonymousRequest(
     }
 
     return {
-      subjectKey: await hashSubject(user.id),
+      subjectKey: await hashSubject(user.id, config.subjectSalt ?? RUNTIME_SALT),
       isAnonymous,
+      userId: user.id,
     };
   } catch (error) {
     if (error instanceof ParseApiError) throw error;
+    throw new ParseApiError('SCANNING_UNAVAILABLE');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Delete only the verified anonymous identity, never a caller-supplied account ID. */
+export async function deleteVerifiedAnonymousAccount(
+  session: VerifiedAnonymousSession,
+  env: Record<string, string | undefined>,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  if (!session.isAnonymous) throw new ParseApiError('UNAUTHORIZED');
+  const base = env.SUPABASE_URL?.replace(/\/+$/, '');
+  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!base || !key) throw new ParseApiError('SCANNING_UNAVAILABLE');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DEFAULT_AUTH_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(`${base}/auth/v1/admin/users/${encodeURIComponent(session.userId)}`, {
+      method: 'DELETE',
+      headers: { apikey: key, Authorization: `Bearer ${key}` },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new ParseApiError('SCANNING_UNAVAILABLE');
+  } catch {
     throw new ParseApiError('SCANNING_UNAVAILABLE');
   } finally {
     clearTimeout(timer);

@@ -1,18 +1,18 @@
 // Main HTTP handler for the parse-receipt Supabase Edge Function.
 //
 // Zero-storage privacy flow:
-// 1. Verify anonymous JWT via Supabase Auth (no PII, no DB write).
-// 2. Enforce in-memory sliding-window rate limit keyed by salted subject hash.
+// 1. Verify anonymous JWT via Supabase Auth.
+// 2. Reserve a durable per-identity and project-wide scan quota.
 // 3. Read multipart image bytes into memory, verify size (<= 5 MiB) & magic bytes.
 // 4. Call active AI provider (Gemini or OpenAI) with server-side timeout.
 // 5. Return normalized 6-field receipt JSON with Cache-Control: no-store.
 //    Image bytes and extracted fields are never persisted or logged.
 
-import { resolveAuthConfig, verifyAnonymousRequest, type AuthConfig } from './auth.ts';
+import { deleteVerifiedAnonymousAccount, resolveAuthConfig, verifyAnonymousRequest, type AuthConfig } from './auth.ts';
 import { errorResponse, jsonResponse, ParseApiError } from './errors.ts';
 import { extractReceiptImage } from './image.ts';
 import { resolveProviders, type ProviderRegistryConfig } from './providers/index.ts';
-import { InMemoryRateLimiter, resolveRateLimitConfig } from './rateLimit.ts';
+import { DatabaseRateLimiter, type ScanRateLimiter } from './rateLimit.ts';
 import { hasAnyExtractedField } from './validation.ts';
 
 export const DEFAULT_PROVIDER_TIMEOUT_MS = 35_000;
@@ -20,7 +20,7 @@ export const DEFAULT_PROVIDER_TIMEOUT_MS = 35_000;
 export type HandlerDeps = {
   env: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
-  rateLimiter?: InMemoryRateLimiter;
+  rateLimiter?: ScanRateLimiter;
   authConfig?: AuthConfig;
   providers?: ProviderRegistryConfig;
   providerTimeoutMs?: number;
@@ -30,7 +30,7 @@ export type HandlerDeps = {
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, apikey, content-type, accept',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'POST, DELETE, OPTIONS',
 };
 
 function withCors(response: Response): Response {
@@ -60,8 +60,9 @@ async function runWithTimeout<T>(
 
 export function createParseReceiptHandler(deps: HandlerDeps): (request: Request) => Promise<Response> {
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const rateLimiter = deps.rateLimiter ?? new InMemoryRateLimiter(resolveRateLimitConfig(deps.env));
-  const timeoutMs = deps.providerTimeoutMs ?? (Number(deps.env.AI_TIMEOUT_MS) || DEFAULT_PROVIDER_TIMEOUT_MS);
+  const rateLimiter = deps.rateLimiter ?? new DatabaseRateLimiter(deps.env, fetchImpl);
+  const configuredTimeout = Number(deps.env.AI_TIMEOUT_MS);
+  const timeoutMs = deps.providerTimeoutMs ?? (configuredTimeout > 0 ? Math.min(configuredTimeout, 35_000) : DEFAULT_PROVIDER_TIMEOUT_MS);
   const now = deps.now ?? Date.now;
 
   return async (request: Request): Promise<Response> => {
@@ -72,16 +73,18 @@ export function createParseReceiptHandler(deps: HandlerDeps): (request: Request)
     const requestId = crypto.randomUUID();
 
     try {
-      if (request.method !== 'POST') {
+      if (request.method !== 'POST' && request.method !== 'DELETE') {
         throw new ParseApiError('METHOD_NOT_ALLOWED');
       }
 
-      // 1. Anonymous authentication (no PII, no DB records).
+      // Authenticate the anonymous identity.
       const authConfig = deps.authConfig ?? resolveAuthConfig(deps.env);
       const session = await verifyAnonymousRequest(request, authConfig, fetchImpl);
 
-      // 2. Per-session in-memory rate limit.
-      rateLimiter.check(session.subjectKey, now());
+      if (request.method === 'DELETE') {
+        await deleteVerifiedAnonymousAccount(session, deps.env, fetchImpl);
+        return withCors(jsonResponse(200, { requestId, deleted: true }));
+      }
 
       // 3. Resolve AI provider(s) before parsing multipart payload.
       const providers = deps.providers ?? resolveProviders(deps.env, fetchImpl);
@@ -89,11 +92,15 @@ export function createParseReceiptHandler(deps: HandlerDeps): (request: Request)
       // 4. Extract & validate image strictly in memory.
       const image = await extractReceiptImage(request);
 
+      await rateLimiter.check(session.subjectKey, now());
+
       // 5. Run primary provider (Gemini or OpenAI), with optional fallback only
       //    when explicitly configured and primary fails with a transient outage.
       let output;
+      const providerDeadline = Date.now() + timeoutMs;
       try {
-        output = await runWithTimeout(timeoutMs, (signal) =>
+        const primaryTimeout = providers.fallback ? Math.min(20_000, Math.ceil(timeoutMs * 0.6)) : timeoutMs;
+        output = await runWithTimeout(primaryTimeout, (signal) =>
           providers.primary.parse({ image, requestId }, signal),
         );
       } catch (primaryError) {
@@ -106,7 +113,10 @@ export function createParseReceiptHandler(deps: HandlerDeps): (request: Request)
           throw primaryError;
         }
 
-        output = await runWithTimeout(timeoutMs, (signal) =>
+        await rateLimiter.check(session.subjectKey, now());
+        const remaining = providerDeadline - Date.now();
+        if (remaining <= 0) throw new ParseApiError('PARSE_TIMEOUT');
+        output = await runWithTimeout(remaining, (signal) =>
           providers.fallback!.parse({ image, requestId }, signal),
         );
       }

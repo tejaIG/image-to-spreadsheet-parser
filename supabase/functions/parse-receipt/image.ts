@@ -66,11 +66,47 @@ export function uint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** Limit bytes during streaming even if Content-Length is absent or incorrect. */
+async function readBoundedBody(request: Request, limit: number, timeoutMs: number): Promise<Uint8Array<ArrayBuffer>> {
+  if (!request.body) throw new ParseApiError('INVALID_IMAGE');
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  const read = async () => {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      length += value.byteLength;
+      if (length > limit) throw new ParseApiError('IMAGE_TOO_LARGE');
+      chunks.push(value);
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ParseApiError('PARSE_TIMEOUT', 'Receipt upload timed out.')), timeoutMs);
+  });
+  try {
+    await Promise.race([read(), deadline]);
+  } finally {
+    clearTimeout(timer);
+    // A stalled sender must not delay an error response while cancellation settles.
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
 /**
  * Reads the multipart `image` field into memory, validates size and magic bytes,
  * and returns a base64 payload ready for AI provider APIs.
  */
-export async function extractReceiptImage(request: Request): Promise<ExtractedImage> {
+export async function extractReceiptImage(request: Request, uploadTimeoutMs = 20_000): Promise<ExtractedImage> {
   const contentType = request.headers.get('content-type') ?? '';
   if (!contentType.toLowerCase().includes('multipart/form-data')) {
     throw new ParseApiError('INVALID_IMAGE', 'Expected multipart/form-data with an image field.');
@@ -81,9 +117,10 @@ export async function extractReceiptImage(request: Request): Promise<ExtractedIm
     throw new ParseApiError('IMAGE_TOO_LARGE');
   }
 
+  const body = await readBoundedBody(request, MAX_IMAGE_BYTES + 64 * 1024, uploadTimeoutMs);
   let form: FormData;
   try {
-    form = await request.formData();
+    form = await new Response(body, { headers: { 'Content-Type': contentType } }).formData();
   } catch {
     throw new ParseApiError('INVALID_IMAGE', 'Could not read multipart form data.');
   }

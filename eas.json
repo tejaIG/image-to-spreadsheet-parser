@@ -1,0 +1,18 @@
+{
+  "cli": {
+    "appVersionSource": "local",
+    "version": ">= 28.0.0"
+  },
+  "build": {
+    "production": {
+      "environment": "production",
+      "distribution": "store",
+      "android": {
+        "buildType": "app-bundle"
+      },
+      "env": {
+        "EXPO_PUBLIC_PARSER_MODE": "live"
+      }
+    }
+  }
+}

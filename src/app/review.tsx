@@ -20,8 +20,9 @@ import {
   toFormValues,
   type FormValues,
 } from '@/features/receipts/draft';
-import { deleteDraftImage, draftImageUri, type PreparedImage } from '@/features/receipts/image';
-import { errorMessage, ParseError, parseReceipt, type ParseErrorCode } from '@/features/receipts/parser';
+import { deleteDraftImage, readPreparedDraft, type PreparedImage } from '@/features/receipts/image';
+import { errorMessage, ParseError, parseReceipt, parserConfigFromEnv, type ParseErrorCode } from '@/features/receipts/parser';
+import { confirmPrivacyNotice } from '@/features/receipts/privacy';
 import { saveDraft } from '@/features/receipts/receipts';
 import { EMPTY_FIELDS, type FieldKey } from '@/features/receipts/types';
 import { totalsWarning, validateForSave, type FieldErrors } from '@/features/receipts/validation';
@@ -30,12 +31,10 @@ import { layout, spacing, type, useColors, useLayout } from '@/theme';
 type Phase = 'parsing' | 'failed' | 'form';
 
 export default function ReviewScreen() {
-  const { draftId, width, height, bytes } = useLocalSearchParams<{
-    draftId: string; width: string; height: string; bytes: string;
+  const { draftId, width, height } = useLocalSearchParams<{
+    draftId: string; width: string; height: string;
   }>();
-  const uri = draftImageUri(draftId);
-  const image = useMemo(() => uri ? { uri, width: Number(width), height: Number(height), bytes: Number(bytes) } : null,
-    [uri, width, height, bytes]);
+  const image = useMemo(() => readPreparedDraft(draftId, Number(width), Number(height)), [draftId, width, height]);
   if (!image) return <Redirect href="/" />;
   return <ReviewDraft key={draftId} draftId={draftId} image={image} />;
 }
@@ -65,7 +64,13 @@ function ReviewDraft({ draftId, image }: { draftId: string; image: PreparedImage
     const abort = new AbortController();
     controller.current = abort;
     const token = tracker.start();
-    parseReceipt(image, { signal: abort.signal })
+    (async () => {
+      if (parserConfigFromEnv().mode === 'live' && !(await confirmPrivacyNotice())) {
+        throw new ParseError('CANCELED');
+      }
+      if (abort.signal.aborted) throw new ParseError('CANCELED');
+      return parseReceipt(image, { signal: abort.signal });
+    })()
       .then((result) => {
         if (!tracker.isCurrent(token)) return; // canceled or superseded
         const parsed = toFormValues(result.receipt);
@@ -116,7 +121,8 @@ function ReviewDraft({ draftId, image }: { draftId: string; image: PreparedImage
   };
 
   // Confirm before discarding a draft the user has edited.
-  usePreventRemove(dirty && !leaving, ({ repeat }) => {
+  usePreventRemove((dirty || saving) && !leaving, ({ repeat }) => {
+    if (savingRef.current) return;
     Alert.alert('Discard this receipt?', 'Your changes will be lost.', [
       { text: 'Keep editing', style: 'cancel' },
       {
@@ -136,6 +142,7 @@ function ReviewDraft({ draftId, image }: { draftId: string; image: PreparedImage
   const warning = totalsWarning(validation.fields);
 
   const update = (key: FieldKey, text: string) => {
+    if (savingRef.current) return;
     setValues((v) => ({ ...v, [key]: text }));
   };
 
@@ -201,7 +208,7 @@ function ReviewDraft({ draftId, image }: { draftId: string; image: PreparedImage
     <FormScrollView contentContainerStyle={[layout.column, styles.form, wide && styles.split]}>
       <ReceiptPhoto image={image} mode={wide ? 'column' : 'inline'} />
       <View style={[styles.fields, wide && layout.fill]}>
-        <ReceiptFieldsForm ref={form} values={values} errors={errors} warning={warning} fromParser={fromParser} onChange={update} />
+        <ReceiptFieldsForm ref={form} values={values} errors={errors} warning={warning} fromParser={fromParser} disabled={saving} onChange={update} />
         <Button title="Save receipt" onPress={save} loading={saving} />
       </View>
     </FormScrollView>

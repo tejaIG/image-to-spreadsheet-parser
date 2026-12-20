@@ -18,10 +18,11 @@ type Props = {
   errors: FieldErrors;
   warning: string | null;
   fromParser?: boolean;
+  disabled?: boolean;
   onChange: (key: FieldKey, text: string) => void;
 };
 
-export function ReceiptFieldsForm({ ref, values, errors, warning, fromParser, onChange }: Props) {
+export function ReceiptFieldsForm({ ref, values, errors, warning, fromParser, disabled, onChange }: Props) {
   const c = useColors();
   const { compact } = useLayout();
   const merchantInput = useRef<TextInputInstance>(null);
@@ -56,6 +57,7 @@ export function ReceiptFieldsForm({ ref, values, errors, warning, fromParser, on
     error: errors[key],
     onChangeText: (text: string) => onChange(key, text),
     autoCorrect: false,
+    editable: !disabled,
     placeholder: fromParser ? 'Not found' : key === 'total' || key === 'merchant' ? 'Required' : 'Optional',
   });
 

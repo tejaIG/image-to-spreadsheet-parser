@@ -46,3 +46,10 @@ example
 .env
 # never commit real receipt images
 tests/fixtures/private/
+
+# Generated release deliverables and local signing credentials
+release/
+credentials.json
+*.keystore
+*.aab
+*.apk

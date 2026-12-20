@@ -45,7 +45,7 @@ describe('resolveParserConfig', () => {
   it('requires a URL for live mode', () => {
     expect(() => resolveParserConfig({ mode: 'live' }, true)).toThrow(ParseError);
     expect(() => resolveParserConfig({ mode: 'live', url: 'not a url' }, true)).toThrow(ParseError);
-    expect(resolveParserConfig({ mode: 'LIVE', url: ' https://x.test/f ', publishableKey: '' }, false)).toEqual({
+    expect(resolveParserConfig({ mode: 'LIVE', url: ' https://x.test/f ', publishableKey: '' }, true)).toEqual({
       mode: 'live',
       url: 'https://x.test/f',
       publishableKey: null,

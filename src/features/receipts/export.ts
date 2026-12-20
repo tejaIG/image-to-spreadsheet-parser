@@ -13,7 +13,7 @@ function exportsDirectory(): Directory {
 export class ExportError extends Error {}
 
 /** Deletes app-owned export files older than the retention period (or all of them). */
-export function cleanExports(all = false): void {
+export function cleanExports(all = false, strict = false): void {
   try {
     const dir = exportsDirectory();
     if (!dir.exists) return;
@@ -21,7 +21,8 @@ export function cleanExports(all = false): void {
     for (const entry of dir.list()) {
       if (entry instanceof File && (all || (entry.lastModified ?? 0) < cutoff)) entry.delete();
     }
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     // Cleanup is best effort; anything left is retried on the next launch or export.
   }
 }

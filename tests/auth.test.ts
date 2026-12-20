@@ -55,7 +55,7 @@ describe('createAnonymousAuthClient', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0];
     expect(url).toBe('https://example.test/auth/v1/signup');
-    expect(init.body).toBe('{}');
+    expect(JSON.parse(init.body)).toEqual({ data: { receiptsheet_guest: true } });
     expect(init.headers.apikey).toBe('pub-key-123');
     expect(storage.current?.accessToken).toBe('anon-jwt-1');
   });
@@ -116,7 +116,7 @@ describe('createAnonymousAuthClient', () => {
       expiresAt: Date.now() + 3_600_000,
     });
     const client = createAnonymousAuthClient({ storage, fetchImpl: jest.fn() });
-    client.clearSession();
+    await client.clearSession();
     expect(storage.current).toBeNull();
   });
 
@@ -127,4 +127,38 @@ describe('createAnonymousAuthClient', () => {
 
     await expect(client.getAccessToken(authConfig)).rejects.toThrow(AnonymousAuthError);
   });
+  it('does not create a new account if the refresh service has a transient failure', async () => {
+    const storage = memoryStorage({ accessToken: 'expired', refreshToken: 'refresh', expiresAt: 0 });
+    const fetchImpl = jest.fn().mockResolvedValue(jsonResponse(503, {}));
+    const client = createAnonymousAuthClient({ storage, fetchImpl });
+    await expect(client.getAccessToken(authConfig)).rejects.toThrow(AnonymousAuthError);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a retry share a pending auth request after the initial scan is canceled', async () => {
+    const storage = memoryStorage();
+    const fetchImpl = jest.fn();
+    let finish!: (response: Response) => void;
+    fetchImpl.mockImplementation(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    const client = createAnonymousAuthClient({ storage, fetchImpl });
+    const abort = new AbortController();
+    const canceled = client.getAccessToken(authConfig, abort.signal);
+    await Promise.resolve();
+    abort.abort();
+    await expect(canceled).rejects.toMatchObject({ code: 'CANCELED' });
+    const retry = client.getAccessToken(authConfig);
+    finish(jsonResponse(200, { access_token: 'new-jwt', refresh_token: 'new-refresh', expires_in: 3600 }));
+    await expect(retry).resolves.toBe('new-jwt');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('requests deletion for the existing authenticated identity and clears storage', async () => {
+    const storage = memoryStorage({ accessToken: 'existing-jwt', refreshToken: 'refresh', expiresAt: Date.now() + 3_600_000 });
+    const fetchImpl = jest.fn().mockResolvedValue(jsonResponse(200, { deleted: true }));
+    const client = createAnonymousAuthClient({ storage, fetchImpl });
+    await expect(client.deleteAccount(authConfig, 'https://example.test/functions/v1/parse-receipt')).resolves.toBe(true);
+    expect(fetchImpl.mock.calls[0][1]).toMatchObject({ method: 'DELETE', headers: { Authorization: 'Bearer existing-jwt' } });
+    expect(storage.current).toBeNull();
+  });
+
 });

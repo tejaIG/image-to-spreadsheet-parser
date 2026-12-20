@@ -8,7 +8,9 @@ import { createParseReceiptHandler } from './handler.ts';
 import { createGeminiProvider } from './providers/gemini.ts';
 import { resolveProviders } from './providers/index.ts';
 import { createOpenAIProvider } from './providers/openai.ts';
-import { InMemoryRateLimiter } from './rateLimit.ts';
+import { extractReceiptImage, MAX_IMAGE_BYTES } from './image.ts';
+import { parseModelJsonText } from './providers/prompt.ts';
+import { DatabaseRateLimiter, InMemoryRateLimiter } from './rateLimit.ts';
 
 declare const Deno: {
   test(name: string, fn: () => void | Promise<void>): void;
@@ -34,7 +36,7 @@ function makeMultipartRequest(
   filename = 'receipt.jpg',
 ): Request {
   const form = new FormData();
-  form.append('image', new File([bytes], filename, { type: 'image/jpeg' }));
+  form.append('image', new File([new Uint8Array(bytes)], filename, { type: 'image/jpeg' }));
   return new Request(`${TEST_BASE}/functions/v1/parse-receipt`, {
     method: 'POST',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -235,4 +237,87 @@ Deno.test('handler enforces anonymous auth, rate limit, and returns 200 receipt 
 
   const second = await handler(makeMultipartRequest());
   assertEquals(second.status, 429);
+});
+
+
+Deno.test('persistent quotas fail closed when the database is unavailable', async () => {
+  const limiter = new DatabaseRateLimiter({
+    SUPABASE_URL: TEST_BASE, SUPABASE_SERVICE_ROLE_KEY: 'server-key',
+  }, async (url, init) => {
+    assertEquals(String(url), TEST_BASE + '/rest/v1/rpc/reserve_receipt_scan');
+    assertEquals(JSON.parse(String(init?.body)).project_day, 1000);
+    return jsonRes(500, {});
+  });
+  let caught: unknown;
+  try { await limiter.check('a'.repeat(64)); } catch (error) { caught = error; }
+  assertEquals(caught instanceof ParseApiError ? caught.code : null, 'SCANNING_UNAVAILABLE');
+});
+
+Deno.test('persistent quota returns the retry interval', async () => {
+  const limiter = new DatabaseRateLimiter({
+    SUPABASE_URL: TEST_BASE, SUPABASE_SERVICE_ROLE_KEY: 'server-key',
+  }, async () => jsonRes(200, 123));
+  let caught: unknown;
+  try { await limiter.check('a'.repeat(64)); } catch (error) { caught = error; }
+  assertEquals(caught instanceof ParseApiError ? caught.code : null, 'RATE_LIMITED');
+  assertEquals(caught instanceof ParseApiError ? caught.retryAfterSeconds : null, 123);
+});
+
+Deno.test('DELETE uses authenticated anonymous identity instead of body input', async () => {
+  const seen: string[] = [];
+  const handler = createParseReceiptHandler({
+    env: {
+      SUPABASE_URL: TEST_BASE, SUPABASE_ANON_KEY: 'anon-key',
+      SUPABASE_SERVICE_ROLE_KEY: 'server-key',
+    },
+    fetchImpl: async (url, init) => {
+      seen.push(String(url));
+      if (String(url).endsWith('/auth/v1/user')) return jsonRes(200, { id: 'verified-user', is_anonymous: true });
+      assertEquals(init?.method, 'DELETE');
+      return jsonRes(200, {});
+    },
+  });
+  const response = await handler(new Request(TEST_BASE, {
+    method: 'DELETE', headers: { Authorization: 'Bearer anon-jwt' },
+    body: JSON.stringify({ userId: 'other-user' }),
+  }));
+  assertEquals(response.status, 200);
+  assertEquals(seen[1], TEST_BASE + '/auth/v1/admin/users/verified-user');
+});
+
+Deno.test('multipart reader rejects unbounded upload even without Content-Length', async () => {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(MAX_IMAGE_BYTES + 64 * 1024 + 1));
+    },
+    cancel: () => new Promise<void>(() => {}),
+  });
+  let caught: unknown;
+  try {
+    await extractReceiptImage(new Request(TEST_BASE, {
+      method: 'POST',
+      headers: { 'Content-Type': 'multipart/form-data; boundary=receipt' },
+      body: stream,
+    }));
+  } catch (error) { caught = error; }
+  assertEquals(caught instanceof ParseApiError ? caught.code : null, 'IMAGE_TOO_LARGE');
+});
+
+Deno.test('multipart reader times out a stalled upload', async () => {
+  const stream = new ReadableStream<Uint8Array>({});
+  let caught: unknown;
+  try {
+    await extractReceiptImage(new Request(TEST_BASE, {
+      method: 'POST',
+      headers: { 'Content-Type': 'multipart/form-data; boundary=receipt' },
+      body: stream,
+    }), 5);
+  } catch (error) { caught = error; }
+  assertEquals(caught instanceof ParseApiError ? caught.code : null, 'PARSE_TIMEOUT');
+});
+
+Deno.test('malformed model JSON must include explicit isReceipt classification', () => {
+  let caught: unknown;
+  try { parseModelJsonText('{"merchant":"Store","total":"10.00"}'); } catch (error) { caught = error; }
+  assertEquals(caught instanceof ParseApiError ? caught.code : null, 'PARSE_FAILED');
 });

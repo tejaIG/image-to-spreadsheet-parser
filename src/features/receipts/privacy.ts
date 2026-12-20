@@ -4,14 +4,17 @@ import { Alert } from 'react-native';
 
 export const PRIVACY_NOTICE =
   'Your receipt photo is sent to our processing service and AI provider to extract its details. ' +
-  'Saved receipt records stay on this device. We do not intentionally retain your receipt photos ' +
-  'on our own servers. Please avoid uploading documents with information you do not want processed. ' +
+  'This scanning service is for adults aged 18 or older. An anonymous scanning identity is created to prevent abuse. Saved receipt records stay on this device. ' +
+  'Photos are processed by our AI provider under its data policies. Please avoid uploading documents with sensitive details. ' +
   'Review the results before saving.';
 
 // Bump the suffix if the notice changes materially, so users see it again.
-const ackFile = () => new File(Paths.document, 'privacy-notice-v1.ack');
+const ackFile = () => new File(Paths.document, 'privacy-notice-v2.ack');
+
+let acceptedThisLaunch = false;
 
 export function hasAcceptedPrivacyNotice(): boolean {
+  if (acceptedThisLaunch) return true;
   try {
     return ackFile().exists;
   } catch {
@@ -20,6 +23,7 @@ export function hasAcceptedPrivacyNotice(): boolean {
 }
 
 function recordAcceptance(): void {
+  acceptedThisLaunch = true;
   try {
     ackFile().create({ overwrite: true });
   } catch {

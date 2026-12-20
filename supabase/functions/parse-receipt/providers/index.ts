@@ -29,6 +29,9 @@ function buildProvider(
   fetchImpl: typeof fetch,
 ): ReceiptParserProvider {
   if (name === 'gemini') {
+    if (env.SB_REGION && env.GEMINI_PAID_DATA_PROCESSING !== 'true') {
+      throw new ParseApiError('SCANNING_UNAVAILABLE');
+    }
     const apiKey = env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
       throw new ParseApiError('SCANNING_UNAVAILABLE', 'Primary AI provider is not configured.');

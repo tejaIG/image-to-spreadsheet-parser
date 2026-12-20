@@ -67,7 +67,7 @@ export function errorMessage(code: ParseErrorCode): string {
     case 'UNREADABLE_RECEIPT':
       return "We couldn't read this receipt. Try a clearer photo or enter the details manually.";
     case 'RATE_LIMITED':
-      return "You've scanned a lot recently. Try again later or enter the details manually.";
+      return "Scanning limits are temporarily reached. Try again later or enter the details manually.";
     case 'UNAUTHORIZED':
       return 'Your anonymous scanning session expired. Try again or enter the details manually.';
     case 'SCANNING_UNAVAILABLE':
@@ -92,17 +92,28 @@ export function errorMessage(code: ParseErrorCode): string {
  * Unset mode means mock in development and a configuration error in production,
  * so production builds never silently fall back to mock output.
  */
+function isAllowedEndpoint(value: string, isDev: boolean): boolean {
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) return false;
+    return url.protocol === 'https:' ||
+      (isDev && url.protocol === 'http:' && ['localhost', '127.0.0.1', '10.0.2.2', '[::1]'].includes(url.hostname));
+  } catch {
+    return false;
+  }
+}
+
 export function resolveParserConfig(
   env: { mode?: string; url?: string; publishableKey?: string; supabaseUrl?: string },
   isDev: boolean,
 ): ParserConfig {
   const mode = env.mode?.trim().toLowerCase() || (isDev ? 'mock' : '');
-  if (mode === 'mock') return { mode: 'mock' };
+  if (mode === 'mock' && isDev) return { mode: 'mock' };
   if (mode === 'live') {
     const url = env.url?.trim();
-    if (!url || !/^https?:\/\//.test(url)) throw new ParseError('CONFIG_ERROR');
+    if (!url || !isAllowedEndpoint(url, isDev)) throw new ParseError('CONFIG_ERROR');
     const supabaseUrlRaw = env.supabaseUrl?.trim() || null;
-    if (supabaseUrlRaw && !/^https?:\/\//.test(supabaseUrlRaw)) {
+    if (supabaseUrlRaw && !isAllowedEndpoint(supabaseUrlRaw, isDev)) {
       throw new ParseError('CONFIG_ERROR');
     }
     const config: ParserConfig = {
@@ -110,6 +121,10 @@ export function resolveParserConfig(
       url,
       publishableKey: env.publishableKey?.trim() || null,
     };
+    if (!isDev && (!supabaseUrlRaw || !config.publishableKey ||
+        new URL(url).origin !== new URL(supabaseUrlRaw).origin)) {
+      throw new ParseError('CONFIG_ERROR');
+    }
     if (supabaseUrlRaw) config.supabaseUrl = supabaseUrlRaw;
     return config;
   }
@@ -179,7 +194,7 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export const CLIENT_TIMEOUT_MS = 45_000;
+export const CLIENT_TIMEOUT_MS = 60_000;
 
 type ParseOptions = {
   signal: AbortSignal;
@@ -187,7 +202,7 @@ type ParseOptions = {
   config?: ParserConfig;
   fetchImpl?: typeof fetch;
   getAccessToken?: (authConfig: AnonymousAuthConfig, signal?: AbortSignal) => Promise<string>;
-  clearSession?: () => void;
+  clearSession?: () => void | Promise<void>;
 };
 
 function buildImageForm(image: PreparedImage): FormData {
@@ -235,6 +250,7 @@ export async function parseReceipt(image: PreparedImage, options: ParseOptions):
           if (error.code === 'CANCELED') {
             throw new ParseError(options.signal.aborted ? 'CANCELED' : 'PARSE_TIMEOUT');
           }
+          if (error.code === 'RATE_LIMITED') throw new ParseError('RATE_LIMITED');
           if (error.code === 'AUTH_NETWORK_ERROR') throw new ParseError('NETWORK_ERROR');
         }
         throw new ParseError('UNAUTHORIZED');
@@ -271,7 +287,7 @@ export async function parseReceipt(image: PreparedImage, options: ParseOptions):
     // A 401 is rejected in auth.ts before any AI provider call (never billable).
     // If using anonymous auth, refresh once with a clean session.
     if (response.status === 401 && authConfig) {
-      resetSession();
+      await resetSession();
       response = await postImage(await resolveHeaders());
     }
 

@@ -24,7 +24,7 @@ type GeminiGenerateContentResponse = {
   candidates?: Array<{
     finishReason?: string;
     content?: {
-      parts?: Array<{ text?: string }>;
+      parts?: Array<{ text?: string; thought?: boolean }>;
     };
   }>;
   promptFeedback?: {
@@ -129,7 +129,7 @@ export function createGeminiProvider(
       }
 
       const textPart = candidate.content?.parts?.find(
-        (part) => typeof part.text === 'string' && part.text.trim() !== '',
+        (part) => !part.thought && typeof part.text === 'string' && part.text.trim() !== '',
       );
 
       if (!textPart?.text) {

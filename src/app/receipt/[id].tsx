@@ -53,10 +53,11 @@ export default function EditReceiptScreen() {
   }, [id]);
 
   useEffect(() => {
-    if (leaving) router.back();
+    if (leaving) router.dismissTo('/receipts');
   }, [leaving]);
 
-  usePreventRemove(dirty && !leaving, ({ repeat }) => {
+  usePreventRemove((dirty || busy !== null) && !leaving, ({ repeat }) => {
+    if (busyRef.current) return;
     Alert.alert('Discard changes?', 'Your edits to this receipt will be lost.', [
       { text: 'Keep editing', style: 'cancel' },
       {
@@ -100,7 +101,7 @@ export default function EditReceiptScreen() {
             <Text style={[type.body, styles.message, { color: c.text }]}>
               {load.state === 'missing' ? 'This receipt no longer exists.' : "Couldn't open this receipt."}
             </Text>
-            <Button title="Back to receipts" variant="secondary" onPress={() => router.back()} />
+            <Button title="Back to receipts" variant="secondary" onPress={() => router.dismissTo('/receipts')} />
           </>
         )}
       </View>
@@ -111,6 +112,7 @@ export default function EditReceiptScreen() {
   const errors: FieldErrors = showErrors ? validation.errors : {};
 
   const change = (key: FieldKey, text: string) => {
+    if (busyRef.current) return;
     setValues((v) => (v ? { ...v, [key]: text } : v));
   };
 
@@ -143,6 +145,7 @@ export default function EditReceiptScreen() {
         values={values}
         errors={errors}
         warning={totalsWarning(validation.fields)}
+        disabled={busy !== null}
         onChange={change}
       />
       <View style={styles.actions}>

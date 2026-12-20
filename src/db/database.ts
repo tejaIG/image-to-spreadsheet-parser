@@ -9,6 +9,7 @@ export function getDatabase(): Promise<SQLiteDatabase> {
   if (!ready) {
     ready = (async () => {
       const db = await openDatabaseAsync('receiptsheet.db');
+      await db.execAsync('PRAGMA secure_delete = ON;');
       await runMigrations(db);
       return db;
     })().catch((error: unknown) => {

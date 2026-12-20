@@ -29,7 +29,7 @@ const STATUS_BY_CODE: Record<ApiErrorCode, number> = {
 const DEFAULT_MESSAGE: Record<ApiErrorCode, string> = {
   INVALID_IMAGE: 'The uploaded image is missing or invalid.',
   UNAUTHORIZED: 'A valid anonymous session token is required.',
-  METHOD_NOT_ALLOWED: 'Only POST requests are supported.',
+  METHOD_NOT_ALLOWED: 'Unsupported request method.',
   IMAGE_TOO_LARGE: 'The image exceeds the maximum allowed size.',
   UNSUPPORTED_IMAGE: 'Unsupported image format.',
   UNREADABLE_RECEIPT: 'Could not read receipt details from this image.',
