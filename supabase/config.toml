@@ -1,0 +1,17 @@
+# Supabase local development & Edge Function configuration for ReceiptSheet.
+# Receipt images and fields are processed in memory. The database holds
+# anonymous authentication records and short-lived private quota counters.
+
+project_id = "receiptsheet"
+
+[auth]
+enabled = true
+# Anonymous sign-ins require no email, phone, or profile.
+enable_anonymous_sign_ins = true
+enable_signup = true
+
+[functions.parse-receipt]
+# Verified explicitly inside auth.ts against Supabase Auth (/auth/v1/user) so
+# both HS256 and asymmetric ES256/RS256 tokens are validated with structured
+# ReceiptSheet error responses and optional anonymous-only enforcement.
+verify_jwt = false
